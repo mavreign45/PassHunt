@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Pass Hunt host control — checkpoints, leaderboards, and true-pass progress."
+    />
+    <meta name="theme-color" content="#f5f5f1" />
+    <title>Pass Hunt — Host Control</title>
+    <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
+    <link
+      rel="preload"
+      href="/assets/fonts/clear-sans-700.woff2"
+      as="font"
+      type="font/woff2"
+      crossorigin
+    />
+    <link rel="stylesheet" href="/css/styles.css" />
+    <link rel="stylesheet" href="/css/host.css" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem('passhunt.theme');
+          const theme =
+            saved === 'light' || saved === 'dark'
+              ? saved
+              : matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
+          document.documentElement.dataset.theme = theme;
+          document.documentElement.style.colorScheme = theme;
+          const meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) {
+            meta.content = theme === 'dark' ? '#0b0b0b' : '#f5f5f1';
+          }
+        } catch {
+          document.documentElement.dataset.theme = 'light';
+          document.documentElement.style.colorScheme = 'light';
+        }
+      })();
+    </script>
+    <script type="module" src="/js/host.js"></script>
+  </head>
+  <body class="host-page">
+    <svg class="svg-sprite" aria-hidden="true">
+      <symbol id="icon-sun" viewBox="0 0 24 24">
+        <circle cx="12" cy="12" r="4" />
+        <path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42" />
+      </symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24">
+        <path d="M20.2 15.2A8.50 8.50 0 0 1 8.8 3.8 8.5 8.5 0 1 0 20.2 15.2Z" />
+      </symbol>
+      <symbol id="icon-copy" viewBox="0 0 24 24">
+        <rect x="9" y="9" width="11" height="11" rx="2" />
+        <path d="M15 9V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h4" />
+      </symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24">
+        <path d="m5 12.5 4.5 4.5L19 7" />
+      </symbol>
+      <symbol id="icon-arrow-right" viewBox="0 0 24 24">
+        <path d="M5 12h14m-6-6 6 6-6 6" />
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 24 24">
+        <path d="M20 11a8 8 0 0 0-14.8-4M4 4v7h7M4 13a8 8 0 0 0 14.8 4M20 20v-7h-7" />
+      </symbol>
+    </svg>
+
+    <header class="host-bar">
+      <a class="wordmark host-wordmark" href="/">
+        <span class="wordmark__mark"></span>
+        PASS HUNT <span class="host-wordmark__tag">/ HOST</span>
+      </a>
+      <div class="host-bar__actions">
+        <span class="host-live" id="host-live" hidden>
+          <span class="live-dot"></span>
+          <span id="host-updated">Live</span>
+        </span>
+        <button
+          class="icon-button theme-toggle"
+          id="host-theme"
+          type="button"
+          aria-label="Switch to dark mode"
+          aria-pressed="false"
+        >
+          <svg class="icon icon-sun"><use href="#icon-sun"></use></svg>
+          <svg class="icon icon-moon"><use href="#icon-moon"></use></svg>
+        </button>
+        <button class="button button--secondary host-bar__button" id="host-refresh" type="button" hidden>
+          <svg class="icon"><use href="#icon-refresh"></use></svg>
+          Refresh
+        </button>
+        <button class="button button--quiet host-bar__button" id="host-logout" type="button" hidden>
+          Log out
+        </button>
+      </div>
+    </header>
+
+    <main class="host-main">
+      <section class="host-login" id="host-login" aria-labelledby="host-login-title">
+        <div class="host-login__card">
+          <p class="eyebrow">STAFF ACCESS</p>
+          <h1 id="host-login-title">Host control</h1>
+          <p class="host-login__intro">
+            Sign in to watch every hunter, checkpoint leaderboard, and true-pass progress.
+          </p>
+          <form class="host-login__form" id="login-form" novalidate>
+            <label class="field">
+              <span class="field__label">Username</span>
+              <input
+                id="login-username"
+                name="username"
+                type="text"
+                value="admin"
+                autocomplete="username"
+                autocapitalize="none"
+                spellcheck="false"
+              />
+            </label>
+            <label class="field">
+              <span class="field__label">Password</span>
+              <input
+                id="login-password"
+                name="password"
+                type="password"
+                autocomplete="current-password"
+                placeholder="Server password"
+                aria-describedby="login-error"
+              />
+            </label>
+            <p class="word-form__error" id="login-error" role="alert"></p>
+            <button class="button button--primary" id="login-submit" type="submit">
+              Sign in
+            </button>
+          </form>
+          <p class="host-login__hint">
+            The username and generated password are printed when <code>node server.js</code>
+            starts. They are also stored in <code>data/host-password.txt</code>.
+          </p>
+        </div>
+      </section>
+
+      <section class="host-dashboard" id="host-dashboard" aria-labelledby="host-dashboard-title" hidden>
+        <div class="host-hero">
+          <div class="host-hero__copy">
+            <p class="eyebrow">LIVE HUNT CONTROL</p>
+            <h1 id="host-dashboard-title">Everyone on the course</h1>
+            <p>
+              Every guess, checkpoint result, and collected Pass Word from this server, in
+              one place.
+            </p>
+          </div>
+          <div class="host-summary" id="host-summary" aria-label="Hunt summary"></div>
+        </div>
+
+        <section class="host-panel" aria-labelledby="leaderboard-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">OVERALL</p>
+              <h2 id="leaderboard-title">Leaderboard &amp; pass progress</h2>
+            </div>
+            <span class="host-panel__note">Words first · fewer tries · faster time</span>
+          </div>
+          <div class="host-table-wrap">
+            <table class="host-table host-table--leaderboard">
+              <thead>
+                <tr>
+                  <th scope="col">#</th>
+                  <th scope="col">Player</th>
+                  <th scope="col">Pass progress</th>
+                  <th scope="col">Tries</th>
+                  <th scope="col">Time</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody id="leaderboard-body"></tbody>
+            </table>
+          </div>
+          <p class="host-empty" id="leaderboard-empty" hidden>
+            No attempts yet. Scan a booth to start the leaderboard.
+          </p>
+        </section>
+
+        <section class="host-panel" aria-labelledby="checkpoints-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">CHECKPOINTS</p>
+              <h2 id="checkpoints-title">Results by booth</h2>
+            </div>
+            <span class="host-panel__note">Leaderboards, answers, and grid clears</span>
+          </div>
+          <div class="checkpoint-grid" id="checkpoint-list"></div>
+          <p class="host-empty" id="checkpoint-empty" hidden>
+            No checkpoints registered yet. Generate a booth QR below.
+          </p>
+        </section>
+
+        <section class="host-panel" aria-labelledby="activity-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">RECENT</p>
+              <h2 id="activity-title">Answers &amp; grid clears</h2>
+            </div>
+            <span class="host-panel__note">Latest 80 results</span>
+          </div>
+          <div class="host-table-wrap host-table-wrap--activity">
+            <table class="host-table host-table--activity">
+              <thead>
+                <tr>
+                  <th scope="col">Time</th>
+                  <th scope="col">Player</th>
+                  <th scope="col">Checkpoint</th>
+                  <th scope="col">Answer</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody id="activity-body"></tbody>
+            </table>
+          </div>
+          <p class="host-empty" id="activity-empty" hidden>No guesses recorded yet.</p>
+        </section>
+
+        <section class="host-panel host-panel--studio" aria-labelledby="studio-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">BOOTH QR STUDIO</p>
+              <h2 id="studio-title">Build the next checkpoint</h2>
+            </div>
+            <span class="host-panel__note">QR + manual fallback code</span>
+          </div>
+          <div class="host-studio">
+            <form class="host-studio__form" id="qr-form" novalidate>
+              <fieldset class="game-picker">
+                <legend class="field__label">Challenge</legend>
+                <label class="game-option">
+                  <input type="radio" name="game" value="wordle" checked />
+                  <span>Wordle</span>
+                </label>
+                <label class="game-option">
+                  <input type="radio" name="game" value="zip" />
+                  <span>Word Zip</span>
+                </label>
+                <label class="game-option">
+                  <input type="radio" name="game" value="sudoku" />
+                  <span>Sudoku 3×3</span>
+                </label>
+              </fieldset>
+              <p class="game-hint" id="game-hint">
+                Endless tries. Green is the right spot, yellow is the wrong spot, grey is
+                not in the word. Every run gets a fresh random word.
+              </p>
+              <p class="host-studio__tip">
+                Create five checkpoints to complete the five-word Pass sentence.
+              </p>
+              <label class="field">
+                <span class="field__label">Booth ID</span>
+                <input
+                  id="host-booth"
+                  maxlength="16"
+                  placeholder="W1"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                />
+              </label>
+              <label class="field" id="zip-letters-field" hidden>
+                <span class="field__label">Zip letters</span>
+                <select id="host-letters">
+                  <option value="5">5 letters</option>
+                  <option value="6">6 letters</option>
+                  <option value="7">7 letters</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field__label">Stage name (optional)</span>
+                <input
+                  id="host-stage-title"
+                  maxlength="48"
+                  placeholder="World Stage 01"
+                  autocomplete="off"
+                />
+              </label>
+              <p class="word-form__error" id="host-error" role="alert"></p>
+              <button class="button button--primary" id="host-submit" type="submit">
+                Generate &amp; register booth QR
+              </button>
+              <p class="host-studio__status" id="studio-status" role="status" aria-live="polite"></p>
+            </form>
+
+            <div class="booth-preview" id="booth-preview" hidden>
+              <div class="booth-card">
+                <span class="booth-card__kicker" id="booth-kicker">WORDLE · SCAN TO ENTER</span>
+                <img id="booth-qr" alt="Booth QR code" />
+                <div class="booth-card__foot">
+                  <strong id="booth-card-name">W1</strong>
+                  <span id="booth-stage-title">WORLD STAGE</span>
+                </div>
+              </div>
+              <div class="booth-preview__info">
+                <span class="field__label">Manual code</span>
+                <code id="booth-manual-code">W1-CRANE</code>
+                <button class="copy-button" id="booth-copy" type="button">
+                  <svg class="icon"><use href="#icon-copy"></use></svg>
+                  <span class="copy-button__label">Copy code</span>
+                </button>
+                <a class="button button--secondary" id="booth-download" download="pass-hunt-booth.png">
+                  Download QR
+                </a>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <footer class="host-foot">
+          <span>Pass Hunt host control · data stored on this server</span>
+          <a class="host-foot__link" href="/">Open player app →</a>
+        </footer>
+      </section>
+    </main>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  </body>
+</html>

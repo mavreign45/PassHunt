@@ -1,0 +1,12 @@
+{
+  "name": "pass-hunt",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Pass Hunt — a booth hunt with QR checkpoints, leaderboards, and a true pass.",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
