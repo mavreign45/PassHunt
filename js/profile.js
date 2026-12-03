@@ -1,7 +1,6 @@
 import { createPassSentence } from './passphrase.js';
 
 const PLAYER_KEY = 'passhunt.player.v1';
-const ID_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const PLAYER_ID_PATTERN = /^(?:P|G)-[A-Za-z0-9_-]{6,40}$/;
 
 export function loadPlayer() {
@@ -24,10 +23,7 @@ export function loadPlayer() {
     const passPhrase = Array.isArray(parsed.passPhrase)
       ? parsed.passPhrase.filter((word) => typeof word === 'string' && word.length > 0).slice(0, 5)
       : [];
-    const picture =
-      typeof parsed.picture === 'string' && /^https:\/\//i.test(parsed.picture)
-        ? parsed.picture
-        : '';
+    const picture = normalizePicture(parsed.picture);
 
     return {
       id: parsed.id,
@@ -36,53 +32,51 @@ export function loadPlayer() {
       passPhrase,
       email: typeof parsed.email === 'string' ? parsed.email.slice(0, 120) : '',
       picture,
-      source: parsed.source === 'google' ? 'google' : 'guest',
+      source:
+        parsed.source === 'google'
+          ? 'google'
+          : parsed.source === 'manual'
+            ? 'manual'
+            : 'guest',
     };
   } catch {
     return null;
   }
 }
 
-export function createPlayer(name) {
+export function createPlayerFromAccount(account, passPhrase = null) {
+  const words =
+    Array.isArray(passPhrase) && passPhrase.length === 5
+      ? passPhrase.map((word) => String(word ?? '').trim().toLowerCase()).slice(0, 5)
+      : createPassSentence().words;
   const player = {
-    id: `P-${randomId(10)}`,
-    name: sanitizeName(name) || `Guest ${randomId(4)}`,
+    id: String(account.id),
+    name: sanitizeName(account.name) || 'Hunter',
     createdAt: new Date().toISOString(),
-    passPhrase: createPassSentence().words,
-    email: '',
-    picture: '',
-    source: 'guest',
+    passPhrase: words,
+    email: String(account.email || '').slice(0, 120),
+    picture: normalizePicture(account.picture),
+    source: account.source === 'google' ? 'google' : 'manual',
   };
   savePlayer(player);
   return player;
 }
 
-export function createGooglePlayer(profile) {
-  const accountId = String(profile?.sub ?? '')
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, 36);
-  const email = String(profile?.email ?? '')
-    .replace(/[<>\s]/g, '')
-    .slice(0, 120);
-  const name =
-    sanitizeName(profile?.name) ||
-    sanitizeName(email.split('@')[0]) ||
-    `Guest ${randomId(4)}`;
-  const picture =
-    typeof profile?.picture === 'string' && /^https:\/\//i.test(profile.picture)
-      ? profile.picture
-      : '';
-  const player = {
-    id: accountId ? `G-${accountId}` : `P-${randomId(10)}`,
-    name,
-    createdAt: new Date().toISOString(),
-    passPhrase: createPassSentence().words,
-    email,
-    picture,
-    source: 'google',
+export function clearPlayer() {
+  try {
+    window.localStorage.removeItem(PLAYER_KEY);
+  } catch {
+    // Nothing to clean up.
+  }
+}
+
+export function updatePlayerPicture(player, picture) {
+  const next = {
+    ...player,
+    picture: normalizePicture(picture),
   };
-  savePlayer(player);
-  return player;
+  savePlayer(next);
+  return next;
 }
 
 export function ensurePassPhrase(player) {
@@ -98,15 +92,6 @@ export function ensurePassPhrase(player) {
   return next;
 }
 
-export function renamePlayer(player, name) {
-  const next = {
-    ...player,
-    name: sanitizeName(name) || player.name,
-  };
-  savePlayer(next);
-  return next;
-}
-
 export function sanitizeName(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
@@ -115,24 +100,27 @@ export function sanitizeName(value) {
     .slice(0, 24);
 }
 
+function normalizePicture(value) {
+  const picture = String(value ?? '');
+
+  if (/^https:\/\//i.test(picture)) {
+    return picture;
+  }
+
+  if (
+    /^data:image\/(?:png|jpe?g|webp|gif);base64,[a-z0-9+/=]+$/i.test(picture) &&
+    picture.length <= 500000
+  ) {
+    return picture;
+  }
+
+  return '';
+}
+
 function savePlayer(player) {
   try {
     window.localStorage.setItem(PLAYER_KEY, JSON.stringify(player));
   } catch {
     // A private-mode player can still play; the profile just will not persist.
   }
-}
-
-function randomId(length) {
-  const values = new Uint8Array(length);
-
-  if (window.crypto?.getRandomValues) {
-    window.crypto.getRandomValues(values);
-  } else {
-    for (let index = 0; index < values.length; index += 1) {
-      values[index] = Math.floor(Math.random() * 256);
-    }
-  }
-
-  return [...values].map((value) => ID_ALPHABET[value % ID_ALPHABET.length]).join('');
 }

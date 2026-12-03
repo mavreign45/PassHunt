@@ -1,4 +1,15 @@
-const MINIMUM_VISIBLE = 1200;
+const MINIMUM_VISIBLE = 5000;
+const BURST_STEPS = [
+  { at: 0, progress: 0 },
+  { at: 420, progress: 14 },
+  { at: 880, progress: 27 },
+  { at: 1400, progress: 39 },
+  { at: 1950, progress: 52 },
+  { at: 2550, progress: 64 },
+  { at: 3180, progress: 76 },
+  { at: 3860, progress: 87 },
+  { at: 4520, progress: 93 },
+];
 const wait = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 
 export class LoadingScreen {
@@ -12,34 +23,40 @@ export class LoadingScreen {
     this.startedAt = performance.now();
     this.finished = false;
     this.finishing = false;
-    this.frame = null;
+    this.burstTimers = [];
 
     if (!this.el) {
       return;
     }
 
     this.el.hidden = false;
-    this.tick(this.startedAt);
-    this.animate();
+    this.scheduleBursts();
   }
 
-  animate() {
-    if (this.finished) {
-      return;
-    }
+  scheduleBursts() {
+    const scale = this.minimumVisible / MINIMUM_VISIBLE;
 
-    this.tick(performance.now());
-    this.frame = window.requestAnimationFrame(() => this.animate());
+    for (const step of BURST_STEPS) {
+      if (step.at === 0) {
+        this.setProgress(step.progress);
+        continue;
+      }
+
+      const timer = window.setTimeout(() => {
+        if (!this.finished) {
+          this.setProgress(step.progress);
+        }
+      }, step.at * scale);
+      this.burstTimers.push(timer);
+    }
   }
 
-  tick(now) {
-    if (!this.bar) {
-      return;
+  clearBursts() {
+    for (const timer of this.burstTimers) {
+      window.clearTimeout(timer);
     }
 
-    const elapsed = Math.max(0, now - this.startedAt);
-    const progress = Math.min(92, Math.round((elapsed / this.minimumVisible) * 92));
-    this.setProgress(progress);
+    this.burstTimers = [];
   }
 
   setProgress(progress) {
@@ -57,7 +74,7 @@ export class LoadingScreen {
       return;
     }
 
-    if (next >= 92) {
+    if (next >= 90) {
       this.status.textContent = 'ALMOST READY';
     } else if (next >= 62) {
       this.status.textContent = 'TUNING THE STAGE';
@@ -79,7 +96,7 @@ export class LoadingScreen {
     await Promise.allSettled([this.appReady, minimum]);
 
     this.finished = true;
-    window.cancelAnimationFrame(this.frame);
+    this.clearBursts();
     this.setProgress(100);
     if (this.status) {
       this.status.textContent = 'READY';

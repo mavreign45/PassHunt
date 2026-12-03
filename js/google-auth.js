@@ -138,36 +138,19 @@ export function startGoogleLogin() {
     }
   });
 
-  return token.then(async (response) => {
+  return token.then((response) => {
     if (!response?.access_token) {
       throw new Error('Google did not return a sign-in token.');
     }
 
-    const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${response.access_token}` },
-    });
-
-    try {
-      window.google?.accounts?.oauth2?.revoke?.(response.access_token, () => {});
-    } catch {
-      // Revoking is a privacy nicety; the profile is already loaded.
-    }
-
-    if (!profileResponse.ok) {
-      throw new Error('Your Google profile could not be loaded.');
-    }
-
-    const profile = await profileResponse.json();
-
-    if (!profile?.sub) {
-      throw new Error('Google did not return an account ID.');
-    }
-
-    return {
-      sub: String(profile.sub),
-      name: String(profile.name || ''),
-      email: String(profile.email || ''),
-      picture: String(profile.picture || ''),
-    };
+    return response.access_token;
   });
+}
+
+export function revokeGoogleToken(accessToken) {
+  try {
+    window.google?.accounts?.oauth2?.revoke?.(accessToken, () => {});
+  } catch {
+    // The token expires on its own if revocation is unavailable.
+  }
 }

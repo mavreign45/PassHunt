@@ -194,6 +194,32 @@
       </div>
 
       <footer class="loader__foot">
+        <!-- From Uiverse.io by Nawsome - https://uiverse.io/Nawsome/wet-mayfly-23
+             MIT License, Copyright (c) Nawsome -->
+        <div class="loader__hamster">
+          <div
+            class="loader-hamster"
+            role="img"
+            aria-label="Orange and tan hamster running in a metal wheel"
+          >
+            <div class="loader-hamster__wheel"></div>
+            <div class="loader-hamster__runner">
+              <div class="loader-hamster__body">
+                <div class="loader-hamster__head">
+                  <div class="loader-hamster__ear"></div>
+                  <div class="loader-hamster__eye"></div>
+                  <div class="loader-hamster__nose"></div>
+                </div>
+                <div class="loader-hamster__limb loader-hamster__limb--fr"></div>
+                <div class="loader-hamster__limb loader-hamster__limb--fl"></div>
+                <div class="loader-hamster__limb loader-hamster__limb--br"></div>
+                <div class="loader-hamster__limb loader-hamster__limb--bl"></div>
+                <div class="loader-hamster__tail"></div>
+              </div>
+            </div>
+            <div class="loader-hamster__spoke"></div>
+          </div>
+        </div>
         <div class="loader__progress" aria-hidden="true"><span id="loader-progress"></span></div>
         <div class="loader__meta">
           <span id="loader-percent" aria-hidden="true">0%</span>
@@ -235,6 +261,17 @@
               aria-label="Open settings"
             >
               <svg class="icon"><use href="#icon-gear"></use></svg>
+            </button>
+            <button
+              class="profile-button"
+              id="profile-button"
+              type="button"
+              data-action="open-profile"
+              aria-label="Open your profile"
+              hidden
+            >
+              <span class="profile-button__initial" id="profile-button-initial">P</span>
+              <img class="profile-button__image" id="profile-button-image" alt="" hidden />
             </button>
             <button
               class="theme-switch"
@@ -440,11 +477,6 @@
           <button class="scan__retry" id="scanner-retry" type="button" data-action="retry-camera" hidden>
             Try the camera again
           </button>
-          <!-- Demo disabled: it is not part of the hunt and must not award a Pass Word.
-          <button class="scan__demo" type="button" data-action="demo-stage">
-            No booth handy? Try the demo
-          </button>
-          -->
           <p class="scan__privacy">Camera frames are processed on this device and never uploaded.</p>
         </main>
       </section>
@@ -1107,9 +1139,10 @@
     >
       <div class="auth">
         <p class="eyebrow">PLAYER CHECK-IN</p>
-        <h2 class="modal__title" id="auth-title">Slide in with Google</h2>
+        <h2 class="modal__title" id="auth-title">Join the hunt</h2>
         <p class="auth__copy">
-          Sign in to keep your Pass Words, your name, and your place on the leaderboard.
+          Sign in with Google, or use your email and password to keep your Pass Words and
+          your place on the leaderboard.
         </p>
 
         <div class="auth__switch-wrap">
@@ -1148,13 +1181,187 @@
         </div>
 
         <p class="auth__status" id="auth-status" role="status" aria-live="polite"></p>
-        <button class="button button--quiet auth__guest" id="auth-guest" type="button">
-          Continue without Google
+
+        <div class="auth__divider"><span>or</span></div>
+        <button class="button button--quiet auth__manual-toggle" id="auth-manual-toggle" type="button">
+          Use email &amp; password
         </button>
+
+        <form class="auth-form" id="auth-manual-form" hidden novalidate>
+          <div class="auth-form__tabs" role="tablist" aria-label="Account mode">
+            <button
+              class="auth-form__tab"
+              type="button"
+              role="tab"
+              data-auth-mode="login"
+              aria-selected="true"
+            >
+              Log in
+            </button>
+            <button
+              class="auth-form__tab"
+              type="button"
+              role="tab"
+              data-auth-mode="register"
+              aria-selected="false"
+            >
+              Create account
+            </button>
+          </div>
+
+          <label class="auth-form__field" id="auth-name-field" hidden>
+            <span>Display name</span>
+            <input
+              id="auth-name"
+              type="text"
+              autocomplete="name"
+              maxlength="24"
+              placeholder="Your name"
+            />
+          </label>
+          <label class="auth-form__field">
+            <span>Email</span>
+            <input
+              id="auth-email"
+              type="email"
+              autocomplete="email"
+              maxlength="190"
+              placeholder="you@example.com"
+            />
+          </label>
+          <label class="auth-form__field">
+            <span>Password</span>
+            <input
+              id="auth-password"
+              type="password"
+              autocomplete="current-password"
+              maxlength="128"
+              placeholder="At least 10 characters"
+            />
+          </label>
+          <label class="auth-form__field" id="auth-confirm-field" hidden>
+            <span>Confirm password</span>
+            <input
+              id="auth-confirm"
+              type="password"
+              autocomplete="new-password"
+              maxlength="128"
+              placeholder="Repeat your password"
+            />
+          </label>
+          <p class="auth-form__error" id="auth-form-error" role="alert"></p>
+          <button class="button button--primary auth-form__submit" id="auth-submit" type="submit">
+            Log in
+          </button>
+        </form>
+
         <p class="auth__privacy">
-          Google provides your display name and profile picture. Pass Hunt stores them on
-          this device only.
+          Google supplies your display name and picture. Manual passwords are hashed before
+          they are stored. Account data is saved on the Pass Hunt server.
         </p>
+      </div>
+    </dialog>
+
+    <dialog
+      class="modal modal--profile"
+      id="profile-dialog"
+      aria-labelledby="profile-title"
+      tabindex="-1"
+    >
+      <button class="modal__close" type="button" data-close-modal aria-label="Close">
+        <svg class="icon"><use href="#icon-x"></use></svg>
+      </button>
+      <div class="profile-card">
+        <p class="eyebrow">YOUR PROFILE</p>
+        <h2 class="modal__title" id="profile-title">Hunter profile</h2>
+        <p class="profile-card__copy">This is how you appear on the host dashboard.</p>
+
+        <div class="profile-avatar" id="profile-avatar">
+          <span class="profile-avatar__initial" id="profile-avatar-initial">P</span>
+          <img id="profile-avatar-image" alt="Profile picture" hidden />
+        </div>
+        <span class="profile-source" id="profile-source">GUEST PROFILE</span>
+
+        <div class="profile-fields">
+          <div class="profile-field">
+            <span>NAME</span>
+            <strong id="profile-name">Guest</strong>
+          </div>
+          <div class="profile-field">
+            <span>EMAIL</span>
+            <strong id="profile-email">Not linked</strong>
+          </div>
+        </div>
+
+        <div class="profile-actions">
+          <button class="button button--secondary" id="profile-photo-button" type="button">
+            <svg class="icon"><use href="#icon-upload"></use></svg>
+            Change profile picture
+          </button>
+          <input
+            class="visually-hidden"
+            id="profile-photo-input"
+            type="file"
+            accept="image/*"
+            tabindex="-1"
+            aria-hidden="true"
+          />
+          <button class="button button--danger" id="profile-logout" type="button">
+            Log out
+          </button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog
+      class="modal modal--crop"
+      id="crop-dialog"
+      aria-labelledby="crop-title"
+      tabindex="-1"
+    >
+      <button class="modal__close" type="button" data-close-modal aria-label="Close">
+        <svg class="icon"><use href="#icon-x"></use></svg>
+      </button>
+      <div class="crop-card">
+        <p class="eyebrow">PROFILE PICTURE</p>
+        <h2 class="modal__title" id="crop-title">Crop your photo</h2>
+        <p class="crop-card__copy">Drag to reposition. Use the slider or wheel to zoom.</p>
+
+        <div
+          class="crop-stage"
+          id="crop-stage"
+          tabindex="0"
+          aria-label="Crop preview. Drag to reposition, arrow keys to move, plus and minus to zoom."
+        >
+          <canvas id="crop-canvas" aria-label="Profile picture crop preview"></canvas>
+          <span class="crop-stage__ring" aria-hidden="true"></span>
+        </div>
+
+        <div class="crop-controls">
+          <label class="crop-zoom" for="crop-zoom">
+            <span>Zoom</span>
+            <input id="crop-zoom" type="range" min="1" max="3" step="0.01" value="1" />
+          </label>
+          <div class="crop-tools">
+            <button class="button button--secondary" id="crop-rotate-left" type="button">
+              Rotate left
+            </button>
+            <button class="button button--secondary" id="crop-rotate-right" type="button">
+              Rotate right
+            </button>
+            <button class="button button--secondary" id="crop-reset" type="button">
+              Reset
+            </button>
+          </div>
+          <div class="crop-actions">
+            <button class="button button--secondary" id="crop-cancel" type="button">
+              Cancel
+            </button>
+            <button class="button button--primary" id="crop-save" type="button">
+              Save photo
+            </button>
+          </div>
+        </div>
       </div>
     </dialog>
 

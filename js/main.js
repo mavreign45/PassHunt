@@ -1,21 +1,30 @@
 import {
+  fetchSession,
+  loginGoogle,
+  loginManual,
+  logoutSession,
   recordStageAbandon,
   recordStageFinish,
   recordStageGuess,
   recordStageStart,
-  syncPlayer,
+  registerManual,
+  savePassPhrase,
+  setUnauthorizedHandler,
+  updateProfilePhoto,
 } from './api.js';
+import { AvatarCropper } from './avatar-crop.js';
 import { pickRandomWordle, pickZipChallenge } from './challenges.js';
 import { GAME_STATUS } from './game.js';
-import { prepareGoogleAuth, startGoogleLogin } from './google-auth.js';
+import { prepareGoogleAuth, revokeGoogleToken, startGoogleLogin } from './google-auth.js';
 import { LoadingScreen } from './loader.js';
 import { BUILT_IN_TRACK, Soundtrack } from './music.js';
 import { sentenceMatches } from './passphrase.js';
 import {
-  createGooglePlayer,
-  createPlayer,
+  clearPlayer,
+  createPlayerFromAccount,
   ensurePassPhrase,
   loadPlayer,
+  updatePlayerPicture,
 } from './profile.js';
 import {
   clearStageFromLocation,
@@ -30,6 +39,7 @@ import { StageGame } from './stage.js';
 import { SudokuGame } from './sudoku.js';
 import { ZipGame } from './zip.js';
 import {
+  clearProgress,
   loadAppearance,
   loadMusicTrack,
   loadProgress,
@@ -53,6 +63,10 @@ class PassHuntApp {
     this.authBusy = false;
     this.authUnavailable = '';
     this.googleDrag = null;
+    this.authenticated = false;
+    this.sessionReady = null;
+    this.authMode = 'login';
+    this.manualFormOpen = false;
 
     if (this.player) {
       this.player = ensurePassPhrase(this.player);
@@ -84,6 +98,7 @@ class PassHuntApp {
     this.sudokuGame = new SudokuGame({
       onFinish: (outcome) => this.handleStageFinish(outcome),
     });
+    this.avatarCropper = new AvatarCropper();
 
     this.cacheElements();
     this.bindEvents();
@@ -92,16 +107,13 @@ class PassHuntApp {
     this.applyAppearance(this.appearance, { persist: false });
     document.body.dataset.screen = 'home';
     this.refreshProgress();
+    this.updateProfileButton();
     this.musicReady = this.loadTracks();
     this.buildId = null;
     this.updateTimer = window.setInterval(() => this.checkForUpdates(), 45000);
     this.checkForUpdates();
-
-    if (this.player) {
-      syncPlayer(this.player);
-    }
-
-    this.resumeFromLink();
+    setUnauthorizedHandler(() => this.handleUnauthorized());
+    this.sessionReady = this.loadAuthSession().then(() => this.resumeFromLink());
   }
 
   cacheElements() {
@@ -118,6 +130,18 @@ class PassHuntApp {
       fontSize: byId('font-size'),
       fontSizeOutput: byId('font-size-output'),
       colorSwatches: [...document.querySelectorAll('[data-action="set-font-color"]')],
+      profileButton: byId('profile-button'),
+      profileButtonInitial: byId('profile-button-initial'),
+      profileButtonImage: byId('profile-button-image'),
+      profileDialog: byId('profile-dialog'),
+      profileAvatar: byId('profile-avatar'),
+      profileAvatarInitial: byId('profile-avatar-initial'),
+      profileAvatarImage: byId('profile-avatar-image'),
+      profileSource: byId('profile-source'),
+      profileName: byId('profile-name'),
+      profileEmail: byId('profile-email'),
+      profilePhotoButton: byId('profile-photo-button'),
+      profilePhotoInput: byId('profile-photo-input'),
       musicPlayer: byId('music-player'),
       musicTrackSelect: byId('music-track'),
       musicFileName: byId('music-file-name'),
@@ -177,7 +201,18 @@ class PassHuntApp {
       googleSwitchThumb: byId('google-switch-thumb'),
       authHint: byId('auth-hint'),
       authStatus: byId('auth-status'),
-      authGuest: byId('auth-guest'),
+      authManualToggle: byId('auth-manual-toggle'),
+      authManualForm: byId('auth-manual-form'),
+      authTabs: [...document.querySelectorAll('[data-auth-mode]')],
+      authNameField: byId('auth-name-field'),
+      authName: byId('auth-name'),
+      authEmail: byId('auth-email'),
+      authPassword: byId('auth-password'),
+      authConfirmField: byId('auth-confirm-field'),
+      authConfirm: byId('auth-confirm'),
+      authFormError: byId('auth-form-error'),
+      authSubmit: byId('auth-submit'),
+      profileLogout: byId('profile-logout'),
       leaveDialog: byId('leave-dialog'),
       leaveConfirm: byId('leave-confirm'),
       leaveCancel: byId('leave-cancel'),
@@ -246,7 +281,31 @@ class PassHuntApp {
 
     this.el.codeForm.addEventListener('submit', (event) => this.handleCodeSubmit(event));
     this.el.codeInput.addEventListener('input', () => this.handleCodeInput());
-    this.el.authGuest.addEventListener('click', () => this.startAsGuest());
+    this.el.authManualToggle.addEventListener('click', () => this.showManualAuth(true));
+    this.el.authManualForm.addEventListener('submit', (event) =>
+      this.handleManualAuthSubmit(event),
+    );
+    for (const tab of this.el.authTabs) {
+      tab.addEventListener('click', () => this.setAuthMode(tab.dataset.authMode));
+    }
+    for (const input of [
+      this.el.authName,
+      this.el.authEmail,
+      this.el.authPassword,
+      this.el.authConfirm,
+    ]) {
+      input.addEventListener('input', () => {
+        this.el.authFormError.textContent = '';
+        input.removeAttribute('aria-invalid');
+      });
+    }
+    this.el.profileLogout.addEventListener('click', () => this.handleLogout());
+    this.el.profilePhotoButton.addEventListener('click', () =>
+      this.el.profilePhotoInput.click(),
+    );
+    this.el.profilePhotoInput.addEventListener('change', () =>
+      this.handleProfilePhotoChange(),
+    );
     this.el.googleSwitch.addEventListener('pointerdown', (event) =>
       this.handleGooglePointerDown(event),
     );
@@ -566,6 +625,126 @@ class PassHuntApp {
     this.openDialog(this.el.settingsDialog);
   }
 
+  updateProfileButton() {
+    if (!this.el.profileButton) {
+      return;
+    }
+
+    this.el.profileButton.hidden = !this.authenticated || !this.player;
+
+    if (!this.player || !this.authenticated) {
+      return;
+    }
+
+    this.el.profileButton.setAttribute(
+      'aria-label',
+      `Open profile for ${this.player.name}`,
+    );
+    this.renderAvatar(
+      this.el.profileButtonImage,
+      this.el.profileButtonInitial,
+      this.player,
+    );
+  }
+
+  renderAvatar(image, initial, player) {
+    if (!image || !initial) {
+      return;
+    }
+
+    const firstCharacter = Array.from(String(player?.name ?? '').trim())[0];
+    initial.textContent = firstCharacter ? firstCharacter.toUpperCase() : 'P';
+    image.hidden = true;
+    image.removeAttribute('src');
+
+    if (!player?.picture) {
+      return;
+    }
+
+    const picture = player.picture;
+    image.onerror = () => {
+      if (image.getAttribute('src') === picture) {
+        image.hidden = true;
+        image.removeAttribute('src');
+      }
+    };
+    image.src = picture;
+    image.hidden = false;
+  }
+
+  syncProfileDialog() {
+    if (!this.player) {
+      return;
+    }
+
+    this.el.profileName.textContent = this.player.name;
+    this.el.profileEmail.textContent =
+      this.player.email ||
+      (this.player.source === 'google' ? 'No email available' : 'No email available');
+    this.el.profileSource.textContent =
+      this.player.source === 'google'
+        ? 'Google account'
+        : this.player.source === 'manual'
+          ? 'Email account'
+          : 'Guest profile';
+    this.renderAvatar(
+      this.el.profileAvatarImage,
+      this.el.profileAvatarInitial,
+      this.player,
+    );
+  }
+
+  openProfileDialog() {
+    if (!this.authenticated || !this.player) {
+      return;
+    }
+
+    this.syncProfileDialog();
+    this.openDialog(this.el.profileDialog);
+  }
+
+  async handleProfilePhotoChange() {
+    const file = this.el.profilePhotoInput.files?.[0];
+    this.el.profilePhotoInput.value = '';
+
+    if (!file) {
+      return;
+    }
+
+    if (this.el.profileDialog.open) {
+      this.el.profileDialog.close();
+    }
+
+    try {
+      await this.avatarCropper.open(file, {
+        onSave: async (dataUrl) => {
+          try {
+            const payload = await updateProfilePhoto(dataUrl);
+            this.player = updatePlayerPicture(this.player, payload.user.picture);
+            this.updateProfileButton();
+            this.syncProfileDialog();
+            this.showToast('Profile picture updated');
+            window.requestAnimationFrame(() => this.openProfileDialog());
+          } catch (error) {
+            if (error.status === 401) {
+              this.handleUnauthorized();
+              return;
+            }
+
+            this.showToast(error.message || 'The profile picture could not be saved.');
+            window.requestAnimationFrame(() => this.openProfileDialog());
+          }
+        },
+        onCancel: () => {
+          window.requestAnimationFrame(() => this.openProfileDialog());
+        },
+      });
+    } catch (error) {
+      this.showToast(error.message || 'That image could not be opened.');
+      this.openProfileDialog();
+    }
+  }
+
   async loadTracks() {
     let tracks = [];
     const controller = new AbortController();
@@ -740,6 +919,9 @@ class PassHuntApp {
       case 'open-settings':
         this.openSettings();
         break;
+      case 'open-profile':
+        this.openProfileDialog();
+        break;
       case 'set-font-color':
         this.applyFontColor(button?.dataset.color || '');
         break;
@@ -776,6 +958,70 @@ class PassHuntApp {
     }
   }
 
+  async loadAuthSession() {
+    try {
+      const payload = await fetchSession();
+
+      if (payload?.authenticated && payload.user) {
+        await this.applyAccount(payload.user, payload.progress);
+      } else {
+        this.authenticated = false;
+        if (this.player) {
+          this.player = ensurePassPhrase(this.player);
+        }
+      }
+    } catch {
+      this.authenticated = false;
+      if (this.player) {
+        this.player = ensurePassPhrase(this.player);
+      }
+    }
+
+    this.updateProfileButton();
+    this.refreshProgress();
+  }
+
+  async applyAccount(user, progress) {
+    const localWords =
+      Array.isArray(this.player?.passPhrase) && this.player.passPhrase.length === 5
+        ? this.player.passPhrase
+        : null;
+    const serverWords =
+      Array.isArray(user?.passPhrase) && user.passPhrase.length === 5
+        ? user.passPhrase
+        : null;
+    this.player = createPlayerFromAccount(user, serverWords || localWords);
+    this.authenticated = true;
+
+    if (!serverWords) {
+      await savePassPhrase(this.player.passPhrase).catch(() => null);
+    }
+
+    if (progress?.stages && typeof progress.stages === 'object') {
+      this.progress.stages = {
+        ...progress.stages,
+        ...this.progress.stages,
+      };
+      saveProgress(this.progress);
+    }
+
+    this.updateProfileButton();
+    this.refreshProgress();
+  }
+
+  handleUnauthorized() {
+    this.authenticated = false;
+    this.updateProfileButton();
+
+    if (this.el.authDialog.open) {
+      return;
+    }
+
+    this.openAuthDialog({
+      intent: this.currentScreen === 'stage' ? 'resume' : 'home',
+    });
+  }
+
   resumeFromLink() {
     const stage = parseStageFromLocation();
     if (!stage) {
@@ -784,7 +1030,7 @@ class PassHuntApp {
 
     clearStageFromLocation();
 
-    if (!this.player) {
+    if (!this.authenticated) {
       this.pendingStage = stage;
       return;
     }
@@ -793,7 +1039,7 @@ class PassHuntApp {
   }
 
   requestScanFlow() {
-    if (!this.player) {
+    if (!this.authenticated || !this.player) {
       this.openAuthDialog({ intent: 'scan' });
       return;
     }
@@ -815,8 +1061,13 @@ class PassHuntApp {
     this.authUnavailable = '';
     this.resetGoogleSwitch();
     this.el.googleSwitch.classList.remove('is-busy');
-    this.el.authGuest.disabled = false;
     this.el.googleSwitch.setAttribute('aria-disabled', 'true');
+    this.el.authManualToggle.disabled = false;
+    this.el.authManualForm.hidden = true;
+    this.el.authManualToggle.hidden = false;
+    this.manualFormOpen = false;
+    this.setAuthMode('login');
+    this.clearAuthForm();
     this.setAuthHint('Checking Google sign-in…');
     this.setAuthStatus('');
     this.openDialog(this.el.authDialog);
@@ -849,10 +1100,11 @@ class PassHuntApp {
       );
       this.setAuthStatus(
         result.reason === 'not-configured'
-          ? 'Continue as a guest to play, or ask the host to enable Google sign-in.'
-          : 'You can continue as a guest and still play the hunt.',
+          ? 'Use email & password to continue.'
+          : 'Use email & password, or try Google again later.',
         result.reason === 'not-configured' ? '' : 'error',
       );
+      this.showManualAuth(true);
     });
   }
 
@@ -870,6 +1122,190 @@ class PassHuntApp {
     this.el.authStatus.textContent = text;
     this.el.authStatus.classList.toggle('is-error', state === 'error');
     this.el.authStatus.classList.toggle('is-success', state === 'success');
+  }
+
+  clearAuthForm() {
+    this.el.authName.value = '';
+    this.el.authEmail.value = '';
+    this.el.authPassword.value = '';
+    this.el.authConfirm.value = '';
+    this.el.authFormError.textContent = '';
+
+    for (const input of [
+      this.el.authName,
+      this.el.authEmail,
+      this.el.authPassword,
+      this.el.authConfirm,
+    ]) {
+      input.removeAttribute('aria-invalid');
+    }
+
+    this.setAuthFormBusy(false);
+  }
+
+  setAuthMode(mode) {
+    this.authMode = mode === 'register' ? 'register' : 'login';
+
+    for (const tab of this.el.authTabs) {
+      const active = tab.dataset.authMode === this.authMode;
+      tab.setAttribute('aria-selected', String(active));
+      tab.classList.toggle('is-active', active);
+    }
+
+    this.el.authNameField.hidden = this.authMode !== 'register';
+    this.el.authConfirmField.hidden = this.authMode !== 'register';
+    this.el.authPassword.autocomplete =
+      this.authMode === 'register' ? 'new-password' : 'current-password';
+    this.el.authFormError.textContent = '';
+    this.setAuthFormBusy(false);
+  }
+
+  showManualAuth(show) {
+    this.manualFormOpen = Boolean(show);
+    this.el.authManualForm.hidden = !show;
+    this.el.authManualToggle.hidden = Boolean(show);
+
+    if (show) {
+      if (!this.authBusy) {
+        this.setAuthMode(this.authMode);
+      }
+
+      window.requestAnimationFrame(() => {
+        this.el.authEmail.focus({ preventScroll: true });
+        this.el.authManualForm.scrollIntoView({ block: 'nearest' });
+      });
+    }
+  }
+
+  setAuthFormBusy(busy) {
+    this.el.authSubmit.disabled = busy;
+    this.el.authManualToggle.disabled = busy;
+
+    for (const tab of this.el.authTabs) {
+      tab.disabled = busy;
+    }
+
+    this.el.authSubmit.textContent = busy
+      ? 'Please wait…'
+      : this.authMode === 'register'
+        ? 'Create account'
+        : 'Log in';
+  }
+
+  async handleManualAuthSubmit(event) {
+    event.preventDefault();
+
+    if (this.authBusy) {
+      return;
+    }
+
+    const name = this.el.authName.value.trim();
+    const email = this.el.authEmail.value.trim();
+    const password = this.el.authPassword.value;
+    const confirm = this.el.authConfirm.value;
+    let error = '';
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      error = 'Enter a valid email address.';
+    } else if (this.authMode === 'register' && (name.length < 2 || name.length > 24)) {
+      error = 'Use a display name between 2 and 24 characters.';
+    } else if (
+      this.authMode === 'register' &&
+      (password.length < 10 || !/[a-z]/i.test(password) || !/[0-9]/.test(password))
+    ) {
+      error = 'Use at least 10 characters with one letter and one number.';
+    } else if (this.authMode === 'register' && password !== confirm) {
+      error = 'The passwords do not match.';
+    } else if (this.authMode === 'login' && !password) {
+      error = 'Enter your password.';
+    }
+
+    if (error) {
+      this.el.authFormError.textContent = error;
+      this.el.authEmail.focus({ preventScroll: true });
+      return;
+    }
+
+    this.authBusy = true;
+    this.setAuthFormBusy(true);
+    this.el.authFormError.textContent = '';
+
+    try {
+      const payload =
+        this.authMode === 'register'
+          ? await registerManual({ name, email, password })
+          : await loginManual({ email, password });
+      await this.completeAuthentication(payload);
+    } catch (requestError) {
+      this.authBusy = false;
+      this.setAuthFormBusy(false);
+      this.el.authFormError.textContent =
+        requestError.message || 'Sign-in could not be completed.';
+    }
+  }
+
+  async completeAuthentication(payload) {
+    if (!payload?.user) {
+      throw new Error('The account response was incomplete.');
+    }
+
+    await this.applyAccount(payload.user, payload.progress);
+    this.authBusy = false;
+    this.setAuthFormBusy(false);
+    this.el.googleSwitch.classList.remove('is-busy');
+
+    if (this.el.authDialog.open) {
+      this.el.authDialog.close();
+    }
+
+    const intent = this.authIntent;
+    this.authIntent = 'home';
+    this.showToast(`Signed in as ${this.player.name}`);
+
+    if (this.pendingStage) {
+      const stage = this.pendingStage;
+      this.pendingStage = null;
+      this.openStage(stage);
+      return;
+    }
+
+    if (intent === 'resume' && this.currentScreen === 'stage' && this.activeStage) {
+      this.focusScreen();
+      return;
+    }
+
+    if (intent === 'scan') {
+      this.startScanFlow();
+    }
+  }
+
+  async handleLogout() {
+    if (this.authBusy) {
+      return;
+    }
+
+    try {
+      await logoutSession();
+    } catch {
+      // Clear the local session even if the server is temporarily unreachable.
+    }
+
+    this.authenticated = false;
+    this.player = null;
+    this.progress = { stages: {}, verified: false };
+    clearPlayer();
+    clearProgress();
+    this.updateProfileButton();
+    this.refreshProgress();
+
+    if (this.el.profileDialog.open) {
+      this.el.profileDialog.close();
+    }
+
+    this.authIntent = 'home';
+    this.pendingStage = null;
+    this.openAuthDialog({ intent: 'home' });
+    this.showToast('Signed out');
   }
 
   updateGoogleSwitchBounds() {
@@ -977,82 +1413,51 @@ class PassHuntApp {
     }
 
     this.authBusy = true;
-    this.el.authGuest.disabled = true;
+    this.el.authManualToggle.disabled = true;
     this.el.googleSwitch.setAttribute('aria-checked', 'true');
     this.el.googleSwitch.setAttribute('aria-disabled', 'true');
     this.el.googleSwitch.classList.add('is-busy');
     this.setAuthHint('Waiting for Google…');
     this.setAuthStatus('Opening Google sign-in…');
 
+    let accessToken = '';
+
     try {
-      const profile = await startGoogleLogin();
-      this.player = createGooglePlayer(profile);
-      this.finishCheckIn();
+      accessToken = await startGoogleLogin();
+      const payload = await loginGoogle(accessToken);
+      await this.completeAuthentication(payload);
     } catch (error) {
       this.authBusy = false;
-      this.el.authGuest.disabled = false;
+      this.el.authManualToggle.disabled = false;
       this.el.googleSwitch.classList.remove('is-busy');
       this.el.googleSwitch.setAttribute('aria-disabled', String(!this.authReady));
       this.setAuthHint('Drag the Google button to try again.');
       this.setAuthStatus(error.message || 'Google sign-in failed. Try again.', 'error');
       this.resetGoogleSwitch();
-    }
-  }
-
-  startAsGuest() {
-    this.player = createPlayer('');
-    this.finishCheckIn();
-  }
-
-  finishCheckIn() {
-    if (!this.player) {
-      return;
-    }
-
-    this.player = ensurePassPhrase(this.player);
-    syncPlayer(this.player);
-    this.authBusy = false;
-    this.el.authGuest.disabled = false;
-    this.el.googleSwitch.classList.remove('is-busy');
-
-    if (this.el.authDialog.open) {
-      this.el.authDialog.close();
-    }
-
-    const intent = this.authIntent;
-    this.authIntent = 'home';
-
-    if (this.pendingStage) {
-      const stage = this.pendingStage;
-      this.pendingStage = null;
-      this.openStage(stage);
-      return;
-    }
-
-    this.showToast(
-      this.player.source === 'google'
-        ? `Signed in as ${this.player.name}`
-        : `Playing as ${this.player.name}`,
-    );
-
-    if (intent === 'scan') {
-      this.startScanFlow();
+    } finally {
+      if (accessToken) {
+        revokeGoogleToken(accessToken);
+      }
     }
   }
 
   ensurePlayer() {
-    if (!this.player) {
-      this.player = createPlayer('');
-      syncPlayer(this.player);
-    } else {
-      this.player = ensurePassPhrase(this.player);
+    if (!this.authenticated || !this.player) {
+      this.openAuthDialog({
+        intent: this.currentScreen === 'stage' ? 'resume' : 'home',
+      });
+      return null;
     }
 
+    this.player = ensurePassPhrase(this.player);
     return this.player;
   }
 
   startScanFlow() {
-    this.ensurePlayer();
+    if (!this.ensurePlayer()) {
+      return;
+    }
+
     this.startMusic();
     this.navigate('scan');
   }
@@ -1209,7 +1614,11 @@ class PassHuntApp {
 
     this.closeAllDialogs();
     this.stopScanner();
-    this.ensurePlayer();
+
+    if (!this.ensurePlayer()) {
+      return;
+    }
+
     const game = normalizeStageGame(stage.game);
     stage.game = game;
 
@@ -1939,13 +2348,14 @@ function windowLoaded() {
 const app = new PassHuntApp();
 const loadingScreen = new LoadingScreen({
   appReady: Promise.allSettled([
+    app.sessionReady ?? Promise.resolve(),
     app.musicReady ?? Promise.resolve(),
     document.fonts?.ready ?? Promise.resolve(),
     windowLoaded(),
   ]),
 });
 loadingScreen.finish().then(() => {
-  if (!app.player && !app.el.authDialog.open) {
+  if (!app.authenticated && !app.el.authDialog.open) {
     app.openAuthDialog({ intent: app.pendingStage ? 'stage' : 'home' });
   }
 });
