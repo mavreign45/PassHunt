@@ -1,0 +1,19 @@
+name = "pass-hunt"
+main = "worker.js"
+compatibility_date = "2026-12-04"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[vars]
+HOST_USER = "admin"
+BUILD_ID = "worker-1"
+
+# Secrets are configured with Wrangler or the Cloudflare dashboard:
+#   npx wrangler secret put SUPABASE_URL
+#   npx wrangler secret put SUPABASE_ANON_KEY
+#   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+#   npx wrangler secret put HOST_PASSWORD
+#   npx wrangler secret put HOST_COOKIE_SECRET

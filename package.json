@@ -5,7 +5,10 @@
   "description": "Pass Hunt — a booth hunt with QR checkpoints, leaderboards, and a true pass.",
   "scripts": {
     "start": "node server.js",
-    "db:check": "node scripts/check-db.js"
+    "db:check": "node scripts/check-db.js",
+    "worker:assets": "node scripts/build-worker-assets.js",
+    "worker:dev": "npm run worker:assets && npx wrangler dev",
+    "worker:deploy": "npm run worker:assets && npx wrangler deploy"
   },
   "engines": {
     "node": ">=18"

@@ -114,6 +114,7 @@ from player Supabase accounts.
 | `HOST_USER` | `admin` | Host dashboard username |
 | `HOST_PASSWORD` | required | Host dashboard password; at least 10 characters in production |
 | `COOKIE_SECURE` | auto | Override host-cookie Secure mode; use `false` only on plain HTTP |
+| `HOST_COOKIE_SECRET` | Worker only | Random secret used to sign Cloudflare host cookies |
 
 The server loads `.env` from the project root. Non-empty values already present in the
 environment take precedence, so cPanel/Passenger settings override `.env`; empty environment
@@ -150,6 +151,85 @@ Run exactly **one Node process** for the event. Event data is loaded into memory
 back as one JSON document in `app_state`, and host sessions are kept in memory. Multiple
 Passenger workers would overwrite each other’s snapshots, so keep the cPanel process/pool
 size at one.
+
+### Cloudflare Workers deployment
+
+The repository includes a Worker port of the Node API in `worker.js` and
+`worker/`. It uses Supabase REST directly, signed host cookies, and optimistic
+`app_state` updates, so it does not need the Node server.
+
+```bash
+npm run worker:assets
+npx wrangler login
+npx wrangler deploy
+```
+
+`worker:assets` builds `public/` from the static frontend and `assets/`. Do not
+serve the project root as assets; it contains `.env`, `server.js`, and `data/`.
+
+If Cloudflare says **“Bindings cannot be added to a Worker that only has static
+assets”**, the deployment is static-only. It has no Worker script. Deploy with
+Wrangler (or configure Workers Builds to run `npm run worker:assets` and
+`npx wrangler deploy`) so `worker.js` is the entrypoint and `public/` is the
+assets directory. Then environment variables/secrets can be bound.
+
+Set the Worker secrets in the Cloudflare dashboard (Workers & Pages →
+pass-hunt → Settings → Variables and Secrets) or with Wrangler:
+
+```bash
+npx wrangler secret put SUPABASE_URL
+npx wrangler secret put SUPABASE_ANON_KEY
+npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
+npx wrangler secret put HOST_PASSWORD
+npx wrangler secret put HOST_COOKIE_SECRET
+```
+
+Generate the cookie secret with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
+
+`HOST_USER` and `BUILD_ID` are plain vars in `wrangler.toml`. `HOST_PASSWORD`
+must be at least 10 characters. The Worker login is separate from Supabase
+player accounts.
+
+After the first deploy, open:
+
+```text
+https://pass-hunt.<your-subdomain>.workers.dev/health
+```
+
+It must return `{"ok":true,"storage":"supabase",...}`.
+
+To use the custom domain, add `passhunt.mavsolutions.com.my` as a Custom Domain
+on the Worker. The zone must be on Cloudflare DNS. Then add the Worker origin to
+Supabase **Authentication → URL Configuration**:
+
+```text
+https://pass-hunt.<your-subdomain>.workers.dev/**
+https://passhunt.mavsolutions.com.my/**
+```
+
+For Google, the Google Cloud redirect URI remains the Supabase callback:
+
+```text
+https://<your-project-ref>.supabase.co/auth/v1/callback
+```
+
+Do not run the Node server and the Worker against the same Supabase project at
+the same time. The Node server keeps `app_state` in memory and can overwrite
+Worker writes; the Worker uses optimistic concurrency.
+
+The Worker’s host-login rate limit is per isolate. For a public event, also add a
+Cloudflare WAF rate-limiting rule on `/api/host/login`.
+
+`wrangler.toml` sets `run_worker_first = true` so security headers are applied to
+HTML and assets too. On the Workers Free plan, requests that invoke the Worker
+count toward 100,000 per day; a small event is well within that. If you prefer
+free unlimited static requests, change it to a route list such as
+`["/api/*", "/health", "/host", "/host/*"]`, accepting that static assets will be
+served without the Node/Worker security headers.
 
 ## Check what storage the running app is using
 
@@ -493,7 +573,13 @@ use it for your event, or replace it with a licensed track.
 ├── db/
 │   └── supabase.sql         Supabase tables, RLS, and indexes
 ├── scripts/
-│   └── check-db.js          Safe Supabase connection and row-count diagnostic
+│   ├── check-db.js          Safe Supabase connection and row-count diagnostic
+│   └── build-worker-assets.js  Builds public/ for Cloudflare Workers
+├── worker.js                Cloudflare Worker API and asset router
+├── worker/
+│   ├── engine.js            Shared game/event engine for the Worker
+│   └── http.js              Worker auth, cookies, validation, and responses
+├── wrangler.toml            Cloudflare Worker + assets configuration
 ├── lib/
 │   ├── database.js          Supabase profiles + app_state adapter
 │   ├── env.js               .env loader shared by the server and diagnostics

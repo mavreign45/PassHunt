@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `npm run worker:dev`.
+# .dev.vars is gitignored. These are local Worker secrets, not production values.
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-or-publishable-key
+SUPABASE_SERVICE_ROLE_KEY=your-secret-or-service-role-key
+HOST_PASSWORD=use-a-strong-host-password
+HOST_COOKIE_SECRET=generate-a-random-32-byte-secret
+BUILD_ID=worker-dev-1
