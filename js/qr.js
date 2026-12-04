@@ -1,6 +1,6 @@
 import { VALID_GUESSES } from './words.js';
 
-const BOOTH_PATTERN = /^[A-Z0-9_-]{1,16}$/;
+const BOOTH_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,15}$/;
 const WORD_PATTERN = /^[A-Z]{5}$/;
 const CANONICAL_PATTERN =
   /^PASSHUNT(?::v1)?:([A-Za-z0-9_-]{1,16}):([A-Za-z]{5})(?::([\s\S]+))?$/i;

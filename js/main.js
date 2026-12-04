@@ -1,13 +1,9 @@
 import {
   fetchSession,
-  loginGoogle,
-  loginManual,
-  logoutSession,
   recordStageAbandon,
   recordStageFinish,
   recordStageGuess,
   recordStageStart,
-  registerManual,
   savePassPhrase,
   setUnauthorizedHandler,
   updateProfilePhoto,
@@ -15,7 +11,14 @@ import {
 import { AvatarCropper } from './avatar-crop.js';
 import { pickRandomWordle, pickZipChallenge } from './challenges.js';
 import { GAME_STATUS } from './game.js';
-import { prepareGoogleAuth, revokeGoogleToken, startGoogleLogin } from './google-auth.js';
+import {
+  getSession,
+  initializeSupabase,
+  signInManual,
+  signInWithGoogle,
+  signOutSupabase,
+  signUpManual,
+} from './supabase-client.js';
 import { LoadingScreen } from './loader.js';
 import { BUILT_IN_TRACK, Soundtrack } from './music.js';
 import { sentenceMatches } from './passphrase.js';
@@ -62,6 +65,7 @@ class PassHuntApp {
     this.authReady = false;
     this.authBusy = false;
     this.authUnavailable = '';
+    this.oauthError = '';
     this.googleDrag = null;
     this.authenticated = false;
     this.sessionReady = null;
@@ -73,6 +77,7 @@ class PassHuntApp {
     }
     this.progress = loadProgress();
     this.activeStage = null;
+    this.activeAttemptId = null;
     this.currentCode = null;
     this.resultWon = false;
     this.passToken = 0;
@@ -199,6 +204,7 @@ class PassHuntApp {
       authDialog: byId('auth-dialog'),
       googleSwitch: byId('google-switch'),
       googleSwitchThumb: byId('google-switch-thumb'),
+      googleRetry: byId('google-retry'),
       authHint: byId('auth-hint'),
       authStatus: byId('auth-status'),
       authManualToggle: byId('auth-manual-toggle'),
@@ -232,6 +238,7 @@ class PassHuntApp {
       passSentenceStatus: byId('pass-sentence-status'),
       passEmpty: byId('pass-empty'),
       passActions: byId('pass-actions'),
+      passPrint: document.querySelector('[data-action="print-pass"]'),
       passNote: byId('pass-note'),
       toast: byId('toast'),
     };
@@ -316,6 +323,7 @@ class PassHuntApp {
       this.handleGooglePointerUp(event),
     );
     this.el.googleSwitch.addEventListener('pointercancel', () => this.resetGoogleSwitch());
+    this.el.googleRetry.addEventListener('click', () => this.activateGoogleLogin());
     this.el.googleSwitch.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
@@ -678,9 +686,7 @@ class PassHuntApp {
     }
 
     this.el.profileName.textContent = this.player.name;
-    this.el.profileEmail.textContent =
-      this.player.email ||
-      (this.player.source === 'google' ? 'No email available' : 'No email available');
+    this.el.profileEmail.textContent = this.player.email || 'No email available';
     this.el.profileSource.textContent =
       this.player.source === 'google'
         ? 'Google account'
@@ -902,7 +908,7 @@ class PassHuntApp {
         this.goHome();
         break;
       case 'open-help':
-        if (this.currentScreen === 'stage' && this.stageGame.isRevealing) {
+        if (this.currentScreen === 'stage' && this.isStageRevealing()) {
           return;
         }
         this.openDialog(this.el.helpDialog);
@@ -959,22 +965,32 @@ class PassHuntApp {
   }
 
   async loadAuthSession() {
-    try {
-      const payload = await fetchSession();
+    this.oauthError = takeOAuthError();
+    const init = await initializeSupabase();
+    this.authReady = Boolean(init.ready);
+    this.authUnavailable = init.ready ? '' : init.error || 'Sign-in is unavailable.';
 
-      if (payload?.authenticated && payload.user) {
-        await this.applyAccount(payload.user, payload.progress);
+    try {
+      const session = init.ready ? await getSession() : null;
+
+      if (session) {
+        const payload = await fetchSession();
+
+        if (payload?.authenticated && payload.user) {
+          await this.applyAccount(payload.user, payload.progress);
+        } else {
+          this.authenticated = false;
+        }
       } else {
         this.authenticated = false;
-        if (this.player) {
-          this.player = ensurePassPhrase(this.player);
-        }
       }
-    } catch {
+    } catch (error) {
       this.authenticated = false;
-      if (this.player) {
-        this.player = ensurePassPhrase(this.player);
-      }
+      this.oauthError = error?.message || '';
+    }
+
+    if (!this.authenticated && this.player) {
+      this.player = ensurePassPhrase(this.player);
     }
 
     this.updateProfileButton();
@@ -982,14 +998,33 @@ class PassHuntApp {
   }
 
   async applyAccount(user, progress) {
+    const previous = this.player;
+    const sameAccount = Boolean(previous && previous.id === user.id);
+    const legacyGuest = previous?.source === 'guest';
+    const sameEmail = Boolean(
+      previous?.email &&
+        user?.email &&
+        previous.email.toLowerCase() === user.email.toLowerCase(),
+    );
+    const canMergeLocal = sameAccount || legacyGuest || sameEmail;
     const localWords =
-      Array.isArray(this.player?.passPhrase) && this.player.passPhrase.length === 5
-        ? this.player.passPhrase
+      canMergeLocal &&
+      Array.isArray(previous?.passPhrase) &&
+      previous.passPhrase.length === 5
+        ? previous.passPhrase
         : null;
     const serverWords =
       Array.isArray(user?.passPhrase) && user.passPhrase.length === 5
         ? user.passPhrase
         : null;
+    const localStages = canMergeLocal ? { ...this.progress.stages } : {};
+
+    if (!canMergeLocal) {
+      // Never carry another account's local progress into this account.
+      this.progress = { stages: {}, verified: false };
+      clearProgress();
+    }
+
     this.player = createPlayerFromAccount(user, serverWords || localWords);
     this.authenticated = true;
 
@@ -999,9 +1034,11 @@ class PassHuntApp {
 
     if (progress?.stages && typeof progress.stages === 'object') {
       this.progress.stages = {
+        ...localStages,
         ...progress.stages,
-        ...this.progress.stages,
       };
+      saveProgress(this.progress);
+    } else if (!canMergeLocal) {
       saveProgress(this.progress);
     }
 
@@ -1012,6 +1049,7 @@ class PassHuntApp {
   handleUnauthorized() {
     this.authenticated = false;
     this.updateProfileButton();
+    this.refreshProgress();
 
     if (this.el.authDialog.open) {
       return;
@@ -1024,17 +1062,30 @@ class PassHuntApp {
 
   resumeFromLink() {
     const stage = parseStageFromLocation();
+
     if (!stage) {
+      const saved = takePendingStage();
+
+      if (saved) {
+        if (this.authenticated) {
+          this.openStage(saved);
+        } else {
+          this.pendingStage = saved;
+          savePendingStage(saved);
+        }
+      }
+
+      return;
+    }
+
+    if (!this.authenticated) {
+      // Keep the URL so a reload during sign-in still knows which booth to open.
+      this.pendingStage = stage;
+      savePendingStage(stage);
       return;
     }
 
     clearStageFromLocation();
-
-    if (!this.authenticated) {
-      this.pendingStage = stage;
-      return;
-    }
-
     this.openStage(stage);
   }
 
@@ -1060,15 +1111,16 @@ class PassHuntApp {
     this.authBusy = false;
     this.authUnavailable = '';
     this.resetGoogleSwitch();
+    this.hideGoogleRetry();
     this.el.googleSwitch.classList.remove('is-busy');
     this.el.googleSwitch.setAttribute('aria-disabled', 'true');
-    this.el.authManualToggle.disabled = false;
+    this.el.authManualToggle.disabled = true;
     this.el.authManualForm.hidden = true;
     this.el.authManualToggle.hidden = false;
     this.manualFormOpen = false;
     this.setAuthMode('login');
     this.clearAuthForm();
-    this.setAuthHint('Checking Google sign-in…');
+    this.setAuthHint('Checking sign-in…');
     this.setAuthStatus('');
     this.openDialog(this.el.authDialog);
 
@@ -1077,34 +1129,29 @@ class PassHuntApp {
       this.el.googleSwitch.focus({ preventScroll: true });
     });
 
-    prepareGoogleAuth().then((result) => {
+    initializeSupabase().then((init) => {
       if (!this.el.authDialog.open) {
         return;
       }
 
-      this.authReady = Boolean(result.ready);
-      this.authUnavailable = result.message || '';
+      this.authReady = Boolean(init.ready);
+      this.authUnavailable = init.ready ? '' : init.error || 'Sign-in is unavailable.';
       this.el.googleSwitch.setAttribute('aria-disabled', String(!this.authReady));
+      this.el.authManualToggle.disabled = !this.authReady;
 
       if (this.authReady) {
-        this.setAuthHint('Drag the Google button to sign in.');
-        this.setAuthStatus('');
+        this.setAuthHint('Slide or tap Google, or use email & password.');
+        this.setAuthStatus(this.oauthError || '');
+        this.oauthError = '';
         this.updateGoogleSwitchBounds();
         return;
       }
 
-      this.setAuthHint(
-        result.reason === 'not-configured'
-          ? 'Google sign-in is not configured yet.'
-          : result.message || 'Google sign-in is unavailable.',
-      );
+      this.setAuthHint('Sign-in is not configured.');
       this.setAuthStatus(
-        result.reason === 'not-configured'
-          ? 'Use email & password to continue.'
-          : 'Use email & password, or try Google again later.',
-        result.reason === 'not-configured' ? '' : 'error',
+        this.authUnavailable || 'Supabase sign-in is unavailable. Try again later.',
+        'error',
       );
-      this.showManualAuth(true);
     });
   }
 
@@ -1166,6 +1213,8 @@ class PassHuntApp {
     this.el.authManualToggle.hidden = Boolean(show);
 
     if (show) {
+      this.hideGoogleRetry();
+
       if (!this.authBusy) {
         this.setAuthMode(this.authMode);
       }
@@ -1220,6 +1269,10 @@ class PassHuntApp {
       error = 'Enter your password.';
     }
 
+    if (!this.authReady) {
+      error = this.authUnavailable || 'Sign-in is not ready yet. Try again.';
+    }
+
     if (error) {
       this.el.authFormError.textContent = error;
       this.el.authEmail.focus({ preventScroll: true });
@@ -1231,10 +1284,27 @@ class PassHuntApp {
     this.el.authFormError.textContent = '';
 
     try {
-      const payload =
-        this.authMode === 'register'
-          ? await registerManual({ name, email, password })
-          : await loginManual({ email, password });
+      if (this.authMode === 'register') {
+        const data = await signUpManual({ name, email, password });
+
+        if (!data?.session) {
+          this.authBusy = false;
+          this.setAuthFormBusy(false);
+          this.setAuthMode('login');
+          this.el.authFormError.textContent =
+            'Account created. Check your email to confirm it, then log in.';
+          return;
+        }
+      } else {
+        await signInManual({ email, password });
+      }
+
+      const payload = await fetchSession();
+
+      if (!payload?.authenticated || !payload.user) {
+        throw new Error('Signed in, but your Pass Hunt profile could not be loaded.');
+      }
+
       await this.completeAuthentication(payload);
     } catch (requestError) {
       this.authBusy = false;
@@ -1249,7 +1319,19 @@ class PassHuntApp {
       throw new Error('The account response was incomplete.');
     }
 
+    const previousPlayerId = this.player?.id || '';
     await this.applyAccount(payload.user, payload.progress);
+    const switchedAccount = Boolean(
+      previousPlayerId && previousPlayerId !== this.player?.id,
+    );
+
+    if (switchedAccount) {
+      this.closeAllDialogs();
+      this.deactivateStageGames();
+      this.activeStage = null;
+      this.navigate('home', { focus: false });
+    }
+
     this.authBusy = false;
     this.setAuthFormBusy(false);
     this.el.googleSwitch.classList.remove('is-busy');
@@ -1265,11 +1347,18 @@ class PassHuntApp {
     if (this.pendingStage) {
       const stage = this.pendingStage;
       this.pendingStage = null;
+      clearStageFromLocation();
+      clearPendingStage();
       this.openStage(stage);
       return;
     }
 
-    if (intent === 'resume' && this.currentScreen === 'stage' && this.activeStage) {
+    if (
+      !switchedAccount &&
+      intent === 'resume' &&
+      this.currentScreen === 'stage' &&
+      this.activeStage
+    ) {
       this.focusScreen();
       return;
     }
@@ -1284,10 +1373,15 @@ class PassHuntApp {
       return;
     }
 
+    // Abandon any live attempt while the old session still authenticates it.
+    if (this.activeStage) {
+      this.leaveStageNow();
+    }
+
     try {
-      await logoutSession();
+      await signOutSupabase();
     } catch {
-      // Clear the local session even if the server is temporarily unreachable.
+      // Clear the local session even if Supabase is temporarily unreachable.
     }
 
     this.authenticated = false;
@@ -1333,6 +1427,26 @@ class PassHuntApp {
     this.el.googleSwitch.setAttribute('aria-checked', 'false');
   }
 
+  hideGoogleRetry() {
+    if (this.el.googleRetry) {
+      this.el.googleRetry.hidden = true;
+    }
+  }
+
+  showGoogleRetry(message) {
+    this.authBusy = false;
+    this.el.authManualToggle.disabled = false;
+    this.el.googleSwitch.classList.remove('is-busy');
+    this.el.googleSwitch.setAttribute('aria-disabled', String(!this.authReady));
+    this.el.googleRetry.hidden = false;
+    this.setAuthHint('Tap Continue with Google.');
+    this.setAuthStatus(
+      message || 'Google sign-in could not start. Tap Continue with Google to retry.',
+      'error',
+    );
+    this.resetGoogleSwitch();
+  }
+
   handleGooglePointerDown(event) {
     if (this.authBusy || !this.authReady || event.button > 0) {
       return;
@@ -1349,6 +1463,7 @@ class PassHuntApp {
       currentX: 0,
       max: Number.isFinite(max) ? max : 0,
       moved: false,
+      startedAt: performance.now(),
     };
     this.el.googleSwitch.dataset.dragging = 'true';
     this.el.googleSwitch.focus({ preventScroll: true });
@@ -1391,11 +1506,12 @@ class PassHuntApp {
 
     const activated = !drag.moved || (drag.max > 0 && drag.currentX / drag.max >= 0.55);
 
-    if (activated) {
-      this.activateGoogleLogin();
-    } else {
+    if (!activated) {
       this.resetGoogleSwitch();
+      return;
     }
+
+    this.activateGoogleLogin();
   }
 
   async activateGoogleLogin() {
@@ -1412,32 +1528,30 @@ class PassHuntApp {
       return;
     }
 
+    this.hideGoogleRetry();
     this.authBusy = true;
     this.el.authManualToggle.disabled = true;
     this.el.googleSwitch.setAttribute('aria-checked', 'true');
     this.el.googleSwitch.setAttribute('aria-disabled', 'true');
     this.el.googleSwitch.classList.add('is-busy');
-    this.setAuthHint('Waiting for Google…');
+    if (this.pendingStage) {
+      savePendingStage(this.pendingStage);
+    }
+
+    this.setAuthHint('Redirecting to Google…');
     this.setAuthStatus('Opening Google sign-in…');
 
-    let accessToken = '';
-
     try {
-      accessToken = await startGoogleLogin();
-      const payload = await loginGoogle(accessToken);
-      await this.completeAuthentication(payload);
+      await signInWithGoogle();
+      this.setAuthStatus('Redirecting to Google…');
     } catch (error) {
       this.authBusy = false;
-      this.el.authManualToggle.disabled = false;
+      this.el.authManualToggle.disabled = !this.authReady;
       this.el.googleSwitch.classList.remove('is-busy');
       this.el.googleSwitch.setAttribute('aria-disabled', String(!this.authReady));
-      this.setAuthHint('Drag the Google button to try again.');
-      this.setAuthStatus(error.message || 'Google sign-in failed. Try again.', 'error');
-      this.resetGoogleSwitch();
-    } finally {
-      if (accessToken) {
-        revokeGoogleToken(accessToken);
-      }
+      this.showGoogleRetry(
+        error.message || 'Google sign-in could not start. Tap Continue with Google to retry.',
+      );
     }
   }
 
@@ -1552,6 +1666,7 @@ class PassHuntApp {
     this.closeAllDialogs();
     this.deactivateStageGames();
     this.activeStage = null;
+    this.activeAttemptId = null;
     this.navigate('home');
     this.refreshProgress();
   }
@@ -1566,15 +1681,19 @@ class PassHuntApp {
     }
 
     if (this.activeStage.game === 'sudoku') {
-      return this.sudokuGame.isPlaying;
+      return this.sudokuGame.isPlaying || this.sudokuGame.isFinishing;
     }
 
     return this.stageGame.game?.status === GAME_STATUS.PLAYING;
   }
 
   isStageRevealing() {
-    if (this.activeStage?.game === 'zip' || this.activeStage?.game === 'sudoku') {
+    if (this.activeStage?.game === 'zip') {
       return false;
+    }
+
+    if (this.activeStage?.game === 'sudoku') {
+      return this.sudokuGame.isFinishing;
     }
 
     return this.stageGame.isRevealing;
@@ -1588,13 +1707,17 @@ class PassHuntApp {
 
   abandonActiveAttempt() {
     if (this.activeStage && this.player && this.isStagePlaying()) {
-      recordStageAbandon(this.player, this.activeStage);
+      recordStageAbandon(
+        this.player,
+        this.activeStage,
+        this.activeAttemptId,
+      );
     }
   }
 
   requestLeaveStage() {
     if (this.isStageRevealing()) {
-      this.showToast('Wait for the guess to finish');
+      this.showToast('Wait for the result to finish');
       return;
     }
 
@@ -1615,10 +1738,14 @@ class PassHuntApp {
     this.closeAllDialogs();
     this.stopScanner();
 
-    if (!this.ensurePlayer()) {
+    if (!this.authenticated || !this.player) {
+      this.pendingStage = stage;
+      savePendingStage(stage);
+      this.openAuthDialog({ intent: 'stage' });
       return;
     }
 
+    clearPendingStage();
     const game = normalizeStageGame(stage.game);
     stage.game = game;
 
@@ -1633,6 +1760,7 @@ class PassHuntApp {
     }
 
     this.activeStage = stage;
+    this.activeAttemptId = null;
     this.stageGame.deactivate();
     this.zipGame.deactivate();
     this.sudokuGame.deactivate();
@@ -1675,7 +1803,7 @@ class PassHuntApp {
     this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared);
     this.el.welcomeStageName.textContent = stage.title;
     this.el.welcomeAttempts.textContent = isSudoku
-      ? 'Easy · 3×3 grid'
+      ? 'Easy · 9×9 grid'
       : isZip
         ? 'One path'
         : 'Endless tries';
@@ -1693,17 +1821,35 @@ class PassHuntApp {
         : isZip
           ? 'Start the zip'
           : 'Start the word';
+    this.el.welcomeStart.dataset.label = this.el.welcomeStart.textContent;
+    this.el.welcomeStart.disabled = false;
     this.el.welcomePass.hidden = !cleared;
     this.openDialog(this.el.welcomeDialog);
   }
 
-  startFromWelcome() {
+  async startFromWelcome() {
+    if (!this.activeStage || !this.player || this.el.welcomeStart.disabled) {
+      return;
+    }
+
+    const label = this.el.welcomeStart.dataset.label || this.el.welcomeStart.textContent;
+    this.el.welcomeStart.disabled = true;
+    this.el.welcomeStart.textContent = 'Checking in…';
+
+    const payload = await recordStageStart(this.player, this.activeStage);
+
+    if (!payload) {
+      this.el.welcomeStart.disabled = false;
+      this.el.welcomeStart.textContent = label;
+      this.showToast(
+        'This booth could not be registered on the server. Ask the host — this run may not count.',
+      );
+      return;
+    }
+
+    this.activeAttemptId = payload.attemptId || null;
     this.el.welcomeDialog.close();
     this.startMusic();
-
-    if (this.activeStage && this.player) {
-      recordStageStart(this.player, this.activeStage);
-    }
 
     if (this.activeStage?.game === 'zip') {
       this.zipGame.focus();
@@ -1777,6 +1923,22 @@ class PassHuntApp {
     this.el.qrFile.value = '';
 
     if (!file) {
+      return;
+    }
+
+    if (!file.type.startsWith('image/')) {
+      this.updateScannerState({
+        status: 'error',
+        message: 'Choose an image file that contains a booth QR.',
+      });
+      return;
+    }
+
+    if (file.size > 20 * 1024 * 1024) {
+      this.updateScannerState({
+        status: 'error',
+        message: 'Choose a QR image under 20 MB.',
+      });
       return;
     }
 
@@ -1881,11 +2043,22 @@ class PassHuntApp {
     this.refreshStageMeta();
 
     if (this.player) {
-      recordStageFinish(this.player, this.activeStage, {
-        won: true,
-        code: record.code,
-        tries: outcome.tries,
-        foundWord: outcome.foundWord ?? null,
+      recordStageFinish(
+        this.player,
+        this.activeStage,
+        {
+          won: true,
+          code: record.code,
+          tries: outcome.tries,
+          foundWord: outcome.foundWord ?? null,
+        },
+        this.activeAttemptId,
+      ).then((payload) => {
+        if (!payload && this.authenticated) {
+          this.showToast(
+            'This clear was saved on this device but not on the server. Show it to the host.',
+          );
+        }
       });
     }
 
@@ -1897,7 +2070,12 @@ class PassHuntApp {
       return;
     }
 
-    recordStageGuess(this.player, this.activeStage, outcome.word);
+    recordStageGuess(
+      this.player,
+      this.activeStage,
+      outcome.word,
+      this.activeAttemptId,
+    );
   }
 
   recordCompletion(stage) {
@@ -1910,7 +2088,12 @@ class PassHuntApp {
     this.player = ensurePassPhrase(this.player);
     const count = stageList(this.progress).length;
     const words = this.player.passPhrase;
-    const code = words[count] ?? words[count % words.length];
+
+    if (count >= words.length) {
+      return { code: null, isNew: false, full: true };
+    }
+
+    const code = words[count];
     this.progress.stages[stage.id] = {
       id: stage.id,
       title: stage.title,
@@ -1934,9 +2117,16 @@ class PassHuntApp {
       : isZip
         ? 'WORD ZIP COMPLETE'
         : 'BOOTH CLEARED';
-    this.el.resultTitle.textContent = record.isNew ? 'Stage cleared' : 'Already cleared';
+    this.el.resultTitle.textContent = record.full
+      ? 'Pass already complete'
+      : record.isNew
+        ? 'Stage cleared'
+        : 'Already cleared';
 
-    if (record.isNew && isSudoku) {
+    if (record.full) {
+      this.el.resultText.textContent =
+        'Your five Pass Words are already collected. This booth still counts on the leaderboard.';
+    } else if (record.isNew && isSudoku) {
       const mistakeText =
         mistakes === 0
           ? 'with no mistakes'
@@ -1950,9 +2140,12 @@ class PassHuntApp {
       this.el.resultText.textContent = 'This booth is already on your pass. Your Pass Word is still safe.';
     }
 
-    this.el.resultCodeWrap.hidden = false;
+    this.el.resultCodeWrap.hidden = Boolean(record.full);
     this.el.resultAnswerWrap.hidden = true;
-    this.renderCode(record.code);
+
+    if (!record.full) {
+      this.renderCode(record.code);
+    }
     this.el.resultPrimary.textContent = 'Scan next booth';
     this.el.resultSecondary.hidden = false;
     this.el.resultSecondary.textContent = 'View pass';
@@ -1997,14 +2190,32 @@ class PassHuntApp {
     this.retryStage();
   }
 
-  retryStage() {
-    this.el.resultDialog.close();
-
-    if (!this.activeStage) {
+  async retryStage() {
+    if (!this.activeStage || !this.player) {
+      this.el.resultDialog.close();
       this.goHome(true);
       return;
     }
 
+    if (this.el.resultPrimary.disabled) {
+      return;
+    }
+
+    this.el.resultPrimary.disabled = true;
+    this.el.resultPrimary.textContent = 'Checking in…';
+
+    const payload = await recordStageStart(this.player, this.activeStage);
+
+    this.el.resultPrimary.disabled = false;
+    this.el.resultPrimary.textContent = 'Try again';
+
+    if (!payload) {
+      this.showToast('Another try could not be started on the server. Try again.');
+      return;
+    }
+
+    this.activeAttemptId = payload.attemptId || null;
+    this.el.resultDialog.close();
     this.stageGame.start(this.activeStage.word);
     this.refreshStageMeta();
     this.startMusic();
@@ -2012,8 +2223,13 @@ class PassHuntApp {
   }
 
   openPass(force = false) {
+    if (!this.authenticated || !this.player) {
+      this.openAuthDialog({ intent: 'home' });
+      return;
+    }
+
     if (!force && this.isStageRevealing()) {
-      this.showToast('Wait for the guess to finish');
+      this.showToast('Wait for the result to finish');
       return;
     }
 
@@ -2040,6 +2256,10 @@ class PassHuntApp {
     this.el.passNote.hidden = !hasCodes;
     this.el.passSentence.hidden = !hasCodes;
     this.el.passCodes.replaceChildren();
+
+    if (this.el.passPrint) {
+      this.el.passPrint.disabled = true;
+    }
 
     if (!hasCodes) {
       this.el.passQrWrap.hidden = true;
@@ -2139,6 +2359,10 @@ class PassHuntApp {
     this.el.passQrWrap.classList.add('is-loading');
     this.el.passQr.removeAttribute('src');
 
+    if (this.el.passPrint) {
+      this.el.passPrint.disabled = true;
+    }
+
     try {
       const url = await makeQrDataUrl(createPassPayload(stages), {
         cellSize: 5,
@@ -2150,7 +2374,22 @@ class PassHuntApp {
       }
 
       this.el.passQr.src = url;
+
+      try {
+        await this.el.passQr.decode();
+      } catch {
+        // Some browsers cannot decode data URLs; print still works once the image loads.
+      }
+
+      if (token !== this.passToken) {
+        return;
+      }
+
       this.el.passQrWrap.classList.remove('is-loading');
+
+      if (this.el.passPrint) {
+        this.el.passPrint.disabled = false;
+      }
     } catch {
       if (token !== this.passToken) {
         return;
@@ -2162,7 +2401,7 @@ class PassHuntApp {
   }
 
   refreshProgress() {
-    const stages = stageList(this.progress);
+    const stages = this.authenticated ? stageList(this.progress) : [];
     const count = stages.length;
 
     this.el.homeProgress.hidden = count === 0;
@@ -2315,6 +2554,86 @@ class PassHuntApp {
     if (clickedOutside) {
       dialog.close();
     }
+  }
+}
+
+
+
+const PENDING_STAGE_KEY = 'passhunt.pendingStage.v1';
+
+function savePendingStage(stage) {
+  try {
+    window.sessionStorage.setItem(PENDING_STAGE_KEY, JSON.stringify(stage));
+  } catch {
+    // The URL still carries the stage if session storage is unavailable.
+  }
+}
+
+function takePendingStage() {
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_STAGE_KEY);
+    window.sessionStorage.removeItem(PENDING_STAGE_KEY);
+
+    if (!raw) {
+      return null;
+    }
+
+    const stage = JSON.parse(raw);
+    const booth = String(stage?.booth || '').trim().toUpperCase();
+
+    if (!/^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(booth)) {
+      return null;
+    }
+
+    const game = ['wordle', 'zip', 'sudoku'].includes(stage.game) ? stage.game : 'wordle';
+
+    if (!stage.random && !/^[A-Z]{5}$/.test(String(stage.word || '').toUpperCase())) {
+      return null;
+    }
+
+    return {
+      ...stage,
+      id: booth,
+      booth,
+      game,
+      title: String(stage.title || `World Stage ${booth}`).slice(0, 48),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function clearPendingStage() {
+  try {
+    window.sessionStorage.removeItem(PENDING_STAGE_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
+function takeOAuthError() {
+  try {
+    const search = new URLSearchParams(window.location.search);
+    const hash = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    const error =
+      search.get('error_description') ||
+      hash.get('error_description') ||
+      search.get('error') ||
+      hash.get('error');
+
+    if (!error) {
+      return '';
+    }
+
+    const url = new URL(window.location.href);
+    for (const key of ['error', 'error_description', 'error_code', 'error_uri']) {
+      url.searchParams.delete(key);
+    }
+    url.hash = '';
+    window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+    return String(error).replace(/\+/g, ' ');
+  } catch {
+    return '';
   }
 }
 

@@ -80,6 +80,7 @@
         }
       }, 9000);
     </script>
+    <script src="js/vendor/supabase.js"></script>
     <script type="module" src="js/main.js"></script>
     <noscript>
       <style>
@@ -180,7 +181,7 @@
     <div class="loader" id="loading-screen" role="status" aria-live="polite" aria-label="Loading Pass Hunt">
       <header class="loader__bar">
         <span class="loader__wordmark"><i></i> PASS HUNT</span>
-        <span class="loader__edition">WORLD STAGE / 2026</span>
+        <span class="loader__edition">UTHM / 2026</span>
       </header>
 
       <div class="loader__center">
@@ -300,7 +301,7 @@
 
         <main class="home-main">
           <div class="home-hero">
-            <p class="eyebrow"><span class="live-dot"></span> THE WORLD STAGE / EXPLORACE</p>
+            <p class="eyebrow"><span class="live-dot"></span>EXPLORACE</p>
             <h1 class="hero-title" id="home-title"><span>PASS</span><span>HUNT</span></h1>
             <p class="hero-copy">Scan the booth. Beat the game. Keep the Pass Word.</p>
 
@@ -357,7 +358,7 @@
                 <span class="steps__num">02</span>
                 <div>
                   <h2>Solve the booth</h2>
-                  <p>Crack a word, trace a Word Zip path, or fill a 3×3 Sudoku grid.</p>
+                  <p>Crack a word, trace a Word Zip path, or solve a 9×9 Sudoku grid.</p>
                 </div>
               </li>
               <li>
@@ -602,7 +603,7 @@
 
             <div class="sudoku-actions">
               <div class="sudoku-meta">
-                <span class="sudoku-progress" id="sudoku-progress">0 / 36 filled</span>
+                <span class="sudoku-progress" id="sudoku-progress">0 / 81 filled</span>
                 <span class="sudoku-mistakes" id="sudoku-mistakes">0 mistakes</span>
               </div>
               <div class="sudoku-pad" id="sudoku-pad" role="group" aria-label="Number pad">
@@ -758,7 +759,7 @@
               Print pass
             </button>
           </div>
-          <p class="pass__note" id="pass-note">Pass Words are saved on this device only.</p>
+          <p class="pass__note" id="pass-note">Pass Words are saved to your account and cached on this device.</p>
         </main>
       </section>
     </div>
@@ -781,7 +782,7 @@
           <li><span>01</span><p>Scan the booth QR with the in-app camera.</p></li>
           <li>
             <span>02</span>
-            <p>Crack a word, trace a Word Zip path, or fill a 3×3 Sudoku grid.</p>
+            <p>Crack a word, trace a Word Zip path, or solve a 9×9 Sudoku grid.</p>
           </li>
           <li><span>03</span><p>Clear the booth to reveal one word of your final sentence.</p></li>
           <li><span>04</span><p>Collect five Pass Words, then write the sentence on your pass.</p></li>
@@ -837,7 +838,7 @@
           cross at the checkpoints must spell an English word.
         </p>
 
-        <h3 class="help__subhead">3×3 Sudoku booths</h3>
+        <h3 class="help__subhead">Sudoku booths</h3>
         <p class="help__note">
           Fill every row, column, and 3×3 box with the digits 1–9 exactly once. Select a
           cell and choose a number. Wrong placements are marked in red, so keep correcting
@@ -845,8 +846,9 @@
         </p>
 
         <p class="help__note">
-          Pass Words are stored on this device. Open “Your pass” at any time to see what
-          you’ve collected, then write your five-word sentence for the final gate.
+          Pass Words are saved to your account and cached on this device. Open “Your pass”
+          at any time to see what you’ve collected, then write your five-word sentence for
+          the final gate.
         </p>
       </div>
     </dialog>
@@ -1141,8 +1143,7 @@
         <p class="eyebrow">PLAYER CHECK-IN</p>
         <h2 class="modal__title" id="auth-title">Join the hunt</h2>
         <p class="auth__copy">
-          Sign in with Google, or use your email and password to keep your Pass Words and
-          your place on the leaderboard.
+          Sign in with Google, or use your email and password.
         </p>
 
         <div class="auth__switch-wrap">
@@ -1177,7 +1178,15 @@
               </svg>
             </span>
           </div>
-          <p class="auth__hint" id="auth-hint">Checking Google sign-in…</p>
+          <p class="auth__hint" id="auth-hint">Checking sign-in…</p>
+          <button
+            class="button button--quiet auth__google-retry"
+            id="google-retry"
+            type="button"
+            hidden
+          >
+            Continue with Google
+          </button>
         </div>
 
         <p class="auth__status" id="auth-status" role="status" aria-live="polite"></p>
@@ -1256,8 +1265,9 @@
         </form>
 
         <p class="auth__privacy">
-          Google supplies your display name and picture. Manual passwords are hashed before
-          they are stored. Account data is saved on the Pass Hunt server.
+          Your account stores the details needed to run Pass Hunt — name, email, profile
+          photo, Pass phrase, and game progress — on the event server. It is not sold or
+          shared, and will be removed when the event is scrapped.
         </p>
       </div>
     </dialog>

@@ -23,9 +23,15 @@ function init() {
   cacheElements();
   bindEvents();
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
+  loadStorageInfo();
   resumeSession();
   state.refreshTimer = window.setInterval(() => {
-    if (!el.dashboard.hidden && document.visibilityState === 'visible' && !state.refreshing) {
+    if (
+      !el.dashboard.hidden &&
+      document.visibilityState === 'visible' &&
+      !state.refreshing &&
+      !el.dashboard.contains(document.activeElement)
+    ) {
       loadDashboard({ silent: true });
     }
   }, 7000);
@@ -40,7 +46,9 @@ function cacheElements() {
   el.loginPassword = byId('login-password');
   el.loginError = byId('login-error');
   el.loginSubmit = byId('login-submit');
+  el.loginStorage = byId('host-login-storage');
   el.dashboard = byId('host-dashboard');
+  el.storage = byId('host-storage');
   el.live = byId('host-live');
   el.updated = byId('host-updated');
   el.refresh = byId('host-refresh');
@@ -110,7 +118,11 @@ function bindEvents() {
   updateGameHint();
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && !el.dashboard.hidden) {
+    if (
+      document.visibilityState === 'visible' &&
+      !el.dashboard.hidden &&
+      !el.dashboard.contains(document.activeElement)
+    ) {
       loadDashboard({ silent: true });
     }
   });
@@ -145,6 +157,12 @@ async function loadDashboard({ initial = false, silent = false } = {}) {
     const dashboard = await apiRequest('/api/host/dashboard');
     state.dashboard = dashboard;
     showDashboard();
+    renderStorage(
+      dashboard.storage,
+      dashboard.storageTarget,
+      dashboard.storageHealthy,
+      dashboard.lastSaveError,
+    );
     renderDashboard(dashboard);
     setLive(`Updated ${formatClock(dashboard.generatedAt)}`);
   } catch (error) {
@@ -182,6 +200,59 @@ function showDashboard() {
   el.refresh.hidden = false;
   el.logout.hidden = false;
   document.title = 'Pass Hunt — Host Control';
+}
+
+function renderStorage(storage, target = null, healthy = true, lastError = null) {
+  if (!el.storage) {
+    return;
+  }
+
+  const supabase = storage === 'supabase';
+  el.storage.hidden = false;
+  el.storage.dataset.kind = !supabase ? 'error' : healthy === false ? 'error' : 'supabase';
+  el.storage.textContent = !supabase
+    ? 'NO STORAGE'
+    : healthy === false
+      ? 'SAVE ERROR'
+      : 'SUPABASE';
+
+  if (!supabase) {
+    el.storage.title = 'Supabase is not connected. Check the server configuration.';
+  } else if (healthy === false) {
+    el.storage.title = lastError
+      ? `Supabase is connected, but the last save failed: ${lastError}`
+      : 'Supabase is connected, but the last save failed. Check the server logs.';
+  } else {
+    el.storage.title = target?.database
+      ? `Saving to Supabase: ${target.database} @ ${target.host}`
+      : 'Accounts and event data are being saved to Supabase.';
+  }
+}
+
+async function loadStorageInfo() {
+  if (!el.loginStorage) {
+    return;
+  }
+
+  try {
+    const config = await apiRequest('/api/config');
+    const supabase = config?.storage === 'supabase';
+    const healthy = config?.storageHealthy !== false;
+    el.loginStorage.hidden = false;
+    el.loginStorage.classList.toggle('is-error', !supabase || !healthy);
+
+    if (!supabase) {
+      el.loginStorage.textContent =
+        'Warning: Supabase storage is not connected. Check the server configuration.';
+    } else if (!healthy) {
+      el.loginStorage.textContent =
+        'Warning: Supabase is connected, but the last event-data save failed.';
+    } else {
+      el.loginStorage.textContent = 'Storage check: Supabase is connected.';
+    }
+  } catch {
+    // Login can still be attempted if /api/config is briefly unavailable.
+  }
 }
 
 async function handleLogin(event) {
@@ -279,7 +350,7 @@ function renderLeaderboard(dashboard) {
     row.append(
       cell(String(player.rank).padStart(2, '0'), 'host-rank'),
       playerCell(player),
-      progressCell(player, dashboard.totalCheckpoints),
+      progressCell(player, dashboard.passWordsRequired),
       cell(String(player.totalTries || '—'), 'host-metric'),
       cell(formatDuration(player.totalTimeMs), 'host-metric'),
       statusCell(player),
@@ -302,7 +373,7 @@ function playerCell(player) {
   return cell;
 }
 
-function progressCell(player, totalCheckpoints) {
+function progressCell(player, passWordsRequired) {
   const cell = document.createElement('td');
   const wrap = document.createElement('div');
   wrap.className = 'host-progress';
@@ -317,11 +388,11 @@ function progressCell(player, totalCheckpoints) {
   fill.className = 'host-progress__fill';
   fill.style.width = `${player.progress}%`;
   track.append(fill);
+  const required = Math.max(1, Number(passWordsRequired) || 5);
+  const collected = Math.min(Number(player.passWords) || 0, required);
   const label = document.createElement('span');
   label.className = 'host-progress__label';
-  label.textContent = totalCheckpoints
-    ? `${player.seals} / ${totalCheckpoints} WORDS · ${player.progress}%`
-    : `${player.seals} WORDS`;
+  label.textContent = `${collected} / ${required} WORDS · ${player.progress}%`;
   wrap.append(track, label);
 
   const codes = Object.entries(player.codes ?? {})
@@ -375,7 +446,7 @@ function checkpointCard(checkpoint) {
     checkpoint.game === 'zip'
       ? 'WORD ZIP'
       : checkpoint.game === 'sudoku'
-        ? 'SUDOKU 3×3'
+        ? 'SUDOKU 9×9'
         : 'WORDLE';
   idRow.append(id, game);
   const title = document.createElement('div');
@@ -389,7 +460,7 @@ function checkpointCard(checkpoint) {
     : checkpoint.game === 'zip'
       ? `RANDOM · ${checkpoint.letters} LETTERS`
       : checkpoint.game === 'sudoku'
-        ? 'RANDOM · 3×3 · EASY'
+        ? 'RANDOM · 9×9 · EASY'
         : 'RANDOM · ENDLESS';
   top.append(heading, word);
 
@@ -593,7 +664,7 @@ function updateGameHint() {
 
   if (game === 'sudoku') {
     el.gameHint.textContent =
-      'A fresh 3×3 Sudoku every run. Easy fixed difficulty, digits 1–9, and wrong placements are marked so players can correct them.';
+      'A fresh 9×9 Sudoku every run. Easy fixed difficulty, digits 1–9, and wrong placements are marked so players can correct them.';
     return;
   }
 
@@ -615,7 +686,8 @@ async function handleQrSubmit(event) {
   const game = selectedGame();
 
   if (!booth) {
-    el.hostError.textContent = 'Use a booth ID with letters, numbers, hyphens, or underscores.';
+    el.hostError.textContent =
+      'Start the booth ID with a letter or number. Use up to 16 letters, numbers, hyphens, or underscores.';
     el.hostBooth.setAttribute('aria-invalid', 'true');
     el.hostBooth.focus();
     return;
@@ -644,10 +716,25 @@ async function handleQrSubmit(event) {
 
   state.qrBusy = true;
   el.hostSubmit.disabled = true;
-  el.hostSubmit.textContent = 'Generating…';
-  setStudioStatus('Generating booth QR…');
+  el.hostSubmit.textContent = 'Registering…';
+  el.boothPreview.hidden = true;
+  setStudioStatus('Registering booth…');
+
+  let registered = false;
 
   try {
+    // Register first so a displayed QR is always usable by players.
+    await apiRequest('/api/booths', {
+      method: 'POST',
+      body: {
+        id: stage.booth,
+        game: stage.game,
+        letters: stage.letters,
+        title: stage.title,
+      },
+    });
+    registered = true;
+
     const link = createStageLink(stage, new URL('/', window.location.origin).href);
     const dataUrl = await makeQrDataUrl(link, { cellSize: 6, margin: 4 });
     const manualCode = createManualCode(stage);
@@ -660,7 +747,7 @@ async function handleQrSubmit(event) {
       stage.game === 'zip'
         ? `WORD ZIP ${stage.letters} LETTERS`
         : stage.game === 'sudoku'
-          ? '3×3 SUDOKU'
+          ? '9×9 SUDOKU'
           : 'WORDLE'
     } · SCAN TO ENTER`;
     el.boothManualCode.textContent = manualCode;
@@ -668,33 +755,27 @@ async function handleQrSubmit(event) {
     el.boothDownload.download = `pass-hunt-${stage.booth.toLowerCase()}.png`;
     el.boothPreview.hidden = false;
 
-    try {
-      await apiRequest('/api/booths', {
-        method: 'POST',
-        body: {
-          id: stage.booth,
-          game: stage.game,
-          letters: stage.letters,
-          title: stage.title,
-        },
-      });
-      setStudioStatus(
-        `Booth ${stage.booth} registered. It now counts toward every hunter’s true-pass progress.`,
-      );
-      await loadDashboard({ silent: true });
-      el.hostBooth.value = nextBoothId(state.dashboard?.checkpoints ?? []);
-      el.hostTitle.value = '';
-    } catch (error) {
-      if (error.status === 401) {
-        setStudioStatus('QR ready, but your host session expired. Sign in to register it.', true);
-        showLogin('Your host session expired. Sign in again.');
-      } else {
-        setStudioStatus('QR ready, but the booth could not be registered on the server.', true);
-      }
-    }
+    setStudioStatus(
+      `Booth ${stage.booth} registered. It now counts toward every hunter’s true-pass progress.`,
+    );
+    await loadDashboard({ silent: true });
+    el.hostBooth.value = nextBoothId(state.dashboard?.checkpoints ?? []);
+    el.hostTitle.value = '';
   } catch (error) {
-    setStudioStatus('');
-    el.hostError.textContent = error.message || 'The QR could not be generated.';
+    if (error.status === 401) {
+      setStudioStatus('Your host session expired. Sign in to register the booth.', true);
+      showLogin('Your host session expired. Sign in again.');
+    } else if (registered) {
+      setStudioStatus(
+        'Booth registered, but the QR could not be generated. Try again.',
+        true,
+      );
+    } else {
+      setStudioStatus(
+        error.message || 'The booth could not be registered on the server.',
+        true,
+      );
+    }
   } finally {
     state.qrBusy = false;
     el.hostSubmit.disabled = false;
@@ -877,10 +958,13 @@ function formatRelative(value) {
 }
 
 async function apiRequest(pathname, { method = 'GET', body = null } = {}) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 10000);
   const options = {
     method,
     credentials: 'same-origin',
     headers: {},
+    signal: controller.signal,
   };
 
   if (body !== null) {
@@ -888,22 +972,34 @@ async function apiRequest(pathname, { method = 'GET', body = null } = {}) {
     options.body = JSON.stringify(body);
   }
 
-  const response = await fetch(pathname, options);
-  let payload = null;
-
   try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
+    const response = await fetch(pathname, options);
+    let payload = null;
 
-  if (!response.ok) {
-    const error = new Error(payload?.error || `Request failed (${response.status}).`);
-    error.status = response.status;
+    try {
+      payload = await response.json();
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      const error = new Error(payload?.error || `Request failed (${response.status}).`);
+      error.status = response.status;
+      throw error;
+    }
+
+    return payload;
+  } catch (error) {
+    if (error?.name === 'AbortError') {
+      const timeoutError = new Error('The host server did not respond in time.');
+      timeoutError.status = 0;
+      throw timeoutError;
+    }
+
     throw error;
+  } finally {
+    window.clearTimeout(timer);
   }
-
-  return payload;
 }
 
 init();

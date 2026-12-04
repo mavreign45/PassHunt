@@ -25,6 +25,7 @@ export class SudokuGame {
     this.selection = null;
     this.wrong = new Set();
     this.mistakes = 0;
+    this.finishing = false;
     this.runId = 0;
 
     this.root = document.querySelector('#sudoku-stage');
@@ -47,6 +48,10 @@ export class SudokuGame {
     return this.active && !this.solved;
   }
 
+  get isFinishing() {
+    return this.active && this.solved && this.finishing;
+  }
+
   start() {
     this.runId += 1;
     this.puzzle = createSudokuPuzzle();
@@ -55,6 +60,7 @@ export class SudokuGame {
     this.givens = this.puzzle.puzzle;
     this.mistakes = 0;
     this.wrong = new Set();
+    this.finishing = false;
     this.active = true;
     this.solved = false;
     this.selection = this.firstEmptyCell();
@@ -67,6 +73,7 @@ export class SudokuGame {
   deactivate() {
     this.active = false;
     this.solved = false;
+    this.finishing = false;
     this.runId += 1;
   }
 
@@ -162,6 +169,10 @@ export class SudokuGame {
     if (this.givens[row][column]) {
       this.setMessage('That number is given and cannot be changed.', 'error');
       this.render();
+      return;
+    }
+
+    if (this.values[row][column] === value) {
       return;
     }
 
@@ -265,6 +276,7 @@ export class SudokuGame {
 
   complete() {
     this.solved = true;
+    this.finishing = true;
     this.runId += 1;
     const runId = this.runId;
     const mistakes = this.mistakes;
@@ -279,6 +291,7 @@ export class SudokuGame {
         return;
       }
 
+      this.finishing = false;
       this.onFinish?.({
         won: true,
         tries: Math.max(1, mistakes + 1),

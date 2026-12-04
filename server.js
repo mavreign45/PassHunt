@@ -5,85 +5,25 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const os = require('node:os');
-const { createDatabase, mysqlErrorCode } = require('./lib/database');
-const {
-  createSessionToken,
-  hashPassword,
-  hashSessionToken,
-  isValidEmail,
-  normalizeEmail,
-  validateName,
-  validatePassword,
-  verifyGoogleAccessToken,
-  verifyPassword,
-} = require('./lib/auth');
-
-function loadEnvFile(filePath) {
-  let content;
-
-  try {
-    content = fs.readFileSync(filePath, 'utf8');
-  } catch {
-    return;
-  }
-
-  for (const rawLine of content.replace(/^\uFEFF/, '').split(/\r?\n/)) {
-    const line = rawLine.trim();
-
-    if (!line || line.startsWith('#')) {
-      continue;
-    }
-
-    const separator = line.indexOf('=');
-
-    if (separator < 1) {
-      continue;
-    }
-
-    const key = line
-      .slice(0, separator)
-      .trim()
-      .replace(/^export\s+/, '');
-    let value = line.slice(separator + 1).trim();
-
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      continue;
-    }
-
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    } else {
-      value = value.replace(/\s+#.*$/, '').trim();
-    }
-
-    if (!(key in process.env)) {
-      process.env[key] = value;
-    }
-  }
-}
+const { createDatabase } = require('./lib/database');
+const { loadEnvFile } = require('./lib/env');
+const { isValidEmail, normalizeEmail, sanitizeName } = require('./lib/validation');
 
 const ROOT = __dirname;
-loadEnvFile(path.join(ROOT, '.env'));
+const ENV_FILE_LOADED = loadEnvFile(path.join(ROOT, '.env'));
 const PORT = Number(process.env.PORT) || 8000;
-const HOST = process.env.HOST || '0.0.0.0';
+const HOST = process.env.HOST || '127.0.0.1';
 const HOST_USER = String(process.env.HOST_USER || 'admin');
 const IS_PRODUCTION = String(process.env.NODE_ENV || '').toLowerCase() === 'production';
 const SESSION_TTL = 12 * 60 * 60 * 1000;
-const PLAYER_SESSION_MS =
-  Math.max(1, Math.min(365, Number(process.env.PLAYER_SESSION_DAYS) || 30)) *
-  24 *
-  60 *
-  60 *
-  1000;
+const COOKIE_SECURE_RAW = String(process.env.COOKIE_SECURE || '').toLowerCase();
 const COOKIE_SECURE_SETTING =
-  String(process.env.COOKIE_SECURE || '').toLowerCase() === 'true';
-const PLAYER_COOKIE = 'ph_player';
+  COOKIE_SECURE_RAW === 'true' ? true : COOKIE_SECURE_RAW === 'false' ? false : null;
 const MAX_BODY = 512 * 1024;
 const MAX_PICTURE_LENGTH = 300 * 1024;
+const PASS_WORD_COUNT = 5;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -112,13 +52,13 @@ const SECURITY_HEADERS = Object.freeze({
   'Strict-Transport-Security': 'max-age=31536000',
   'Content-Security-Policy': [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://accounts.google.com https://www.googleapis.com https://*.gstatic.com",
-    "style-src 'self' 'unsafe-inline' https://accounts.google.com https://*.gstatic.com",
+    "script-src 'self' 'unsafe-inline'",
+    "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob:",
-    "font-src 'self' https://*.gstatic.com",
-    "connect-src 'self' https://accounts.google.com https://oauth2.googleapis.com https://www.googleapis.com",
-    'frame-src https://accounts.google.com',
+    "font-src 'self'",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+    "frame-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
     "object-src 'none'",
@@ -144,13 +84,34 @@ const CHALLENGE_WORD_PATTERN = /^[A-Z]{5,7}$/;
 
 const sessions = new Map();
 const loginFailures = new Map();
-const playerAuthAttempts = new Map();
+
+function prunePlayerAuthCache() {
+  const timestamp = Date.now();
+
+  for (const [key, entry] of playerAuthCache) {
+    if (entry.expiresAt <= timestamp) {
+      playerAuthCache.delete(key);
+    }
+  }
+}
+
+function pruneExpiredRecords(map) {
+  const timestamp = Date.now();
+
+  for (const [key, record] of map) {
+    if (record.resetAt <= timestamp) {
+      map.delete(key);
+    }
+  }
+}
 
 let database = null;
 let store = createStore();
 let hostPassword = '';
-let dummyPasswordHash = '';
+let hostPasswordGenerated = false;
 let saveChain = Promise.resolve();
+let lastPersistError = '';
+let lastPersistAt = null;
 
 function now() {
   return new Date().toISOString();
@@ -188,15 +149,25 @@ function normalizeStore(value) {
   return next;
 }
 
-async function persist() {
+function persist() {
   const snapshot = JSON.stringify(store, null, 2);
-  saveChain = saveChain
-    .then(() => database.saveState(snapshot))
-    .catch((error) => {
-      console.error('[store] Could not save data:', error.message);
-    });
+  const operation = saveChain.then(() => database.saveState(snapshot));
 
-  return saveChain;
+  // Keep later saves running even if this one fails.
+  saveChain = operation.catch(() => {});
+
+  operation.then(
+    () => {
+      lastPersistError = '';
+      lastPersistAt = now();
+    },
+    (error) => {
+      lastPersistError = error.message || 'Unknown database error.';
+      console.error('[store] Could not save data:', lastPersistError);
+    },
+  );
+
+  return operation;
 }
 
 async function initData() {
@@ -207,9 +178,9 @@ async function initData() {
     try {
       store = normalizeStore(JSON.parse(raw));
     } catch (error) {
-      console.error('[store] The saved state is invalid, starting fresh:', error.message);
-      store = createStore();
-      await persist();
+      throw new Error(
+        `The saved app_state is invalid JSON. Restore it from a backup before starting. ${error.message}`,
+      );
     }
   } else {
     store = createStore();
@@ -226,19 +197,18 @@ async function initData() {
     }
 
     hostPassword = String(crypto.randomInt(100000, 1000000));
+    hostPasswordGenerated = true;
     console.warn('[auth] HOST_PASSWORD is not set; using a temporary host password.');
   }
 
-  dummyPasswordHash = await hashPassword(crypto.randomBytes(16).toString('hex'));
-  await database.cleanupSessions(now());
-}
+  if (IS_PRODUCTION && hostPassword.length < 10) {
+    throw new Error('HOST_PASSWORD must be at least 10 characters in production.');
+  }
 
-function sanitizeName(value) {
-  return String(value ?? '')
-    .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 24);
+  if (hostPassword === 'change-this-host-password') {
+    console.warn('[auth] Change the example HOST_PASSWORD before the event.');
+  }
+
 }
 
 function normalizeBooth(value) {
@@ -314,32 +284,6 @@ function upsertPlayer(playerId, playerName) {
   return player;
 }
 
-function ensureBooth(boothValue, titleValue, gameValue = 'wordle', lettersValue = 5) {
-  const id = normalizeBooth(boothValue);
-
-  if (!id) {
-    return null;
-  }
-
-  if (store.booths[id]) {
-    return store.booths[id];
-  }
-
-  const timestamp = now();
-  const game = normalizeGame(gameValue);
-  const booth = {
-    id,
-    game,
-    letters: game === 'zip' ? normalizeLetters(lettersValue) : 5,
-    title: cleanTitle(titleValue, `World Stage ${id}`),
-    random: true,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-  };
-  store.booths[id] = booth;
-  return booth;
-}
-
 function registerBooth(boothValue, titleValue, gameValue = 'wordle', lettersValue = 5) {
   const id = normalizeBooth(boothValue);
 
@@ -350,6 +294,20 @@ function registerBooth(boothValue, titleValue, gameValue = 'wordle', lettersValu
   const timestamp = now();
   const existing = store.booths[id];
   const game = normalizeGame(gameValue);
+
+  if (existing) {
+    const existingGame = normalizeGame(existing.game);
+    const existingLetters = normalizeLetters(existing.letters);
+    const requestedLetters = normalizeLetters(lettersValue);
+
+    if (
+      existingGame !== game ||
+      (game === 'zip' && existingLetters !== requestedLetters)
+    ) {
+      return { conflict: true, booth: existing };
+    }
+  }
+
   const booth = {
     id,
     game,
@@ -380,18 +338,41 @@ function findLatestAttempt(playerId, booth) {
   return null;
 }
 
-function startAttempt({ playerId, playerName, booth, title, word, game, letters }) {
+function findPlayerAttempt(playerId, booth, attemptId) {
+  const id = String(attemptId ?? '').trim();
+
+  if (!id) {
+    return findLatestAttempt(playerId, booth);
+  }
+
+  const attempt = store.attempts.find(
+    (candidate) => candidate.id === id && candidate.playerId === playerId,
+  );
+
+  return attempt && attempt.booth === booth ? attempt : null;
+}
+
+function startAttempt({ playerId, playerName, booth, word, game }) {
   const player = upsertPlayer(playerId, playerName);
   const boothId = normalizeBooth(booth);
   const mode = normalizeGame(game);
-  const answer = mode === 'sudoku' ? null : normalizeChallengeWord(word, mode);
-  const size = mode === 'zip' ? normalizeLetters(letters) : 5;
+  const boothRecord = boothId ? store.booths[boothId] : null;
 
-  if (!player || !boothId || (mode !== 'sudoku' && !answer)) {
+  if (
+    !player ||
+    !boothId ||
+    !boothRecord ||
+    normalizeGame(boothRecord.game) !== mode
+  ) {
     return null;
   }
 
-  ensureBooth(boothId, title, mode, size);
+  const answer = mode === 'sudoku' ? null : normalizeChallengeWord(word, mode);
+  const size = mode === 'zip' ? normalizeLetters(boothRecord.letters) : 5;
+
+  if (mode !== 'sudoku' && !answer) {
+    return null;
+  }
 
   const timestamp = now();
 
@@ -410,7 +391,7 @@ function startAttempt({ playerId, playerName, booth, title, word, game, letters 
     id: `A${store.nextAttempt}`,
     playerId: player.id,
     booth: boothId,
-    title: cleanTitle(title, `World Stage ${boothId}`),
+    title: boothRecord.title || `World Stage ${boothId}`,
     word: answer,
     game: mode,
     letters: size,
@@ -456,7 +437,7 @@ function evaluateGuess(guess, answer) {
   return result;
 }
 
-function recordGuess({ playerId, booth, word }) {
+function recordGuess({ playerId, booth, word, attemptId }) {
   const player = upsertPlayer(playerId, '');
   const boothId = normalizeBooth(booth);
   const guess = normalizeWord(word);
@@ -465,9 +446,14 @@ function recordGuess({ playerId, booth, word }) {
     return { error: 400 };
   }
 
-  const attempt = findLatestAttempt(player.id, boothId);
+  const attempt = findPlayerAttempt(player.id, boothId, attemptId);
 
-  if (!attempt || attempt.status !== 'playing') {
+  if (
+    !attempt ||
+    attempt.status !== 'playing' ||
+    normalizeGame(attempt.game) !== 'wordle' ||
+    !attempt.word
+  ) {
     return { error: 409 };
   }
 
@@ -488,7 +474,7 @@ function recordGuess({ playerId, booth, word }) {
   };
 }
 
-function finishAttempt({ playerId, booth, won, code, tries, foundWord }) {
+function finishAttempt({ playerId, booth, won, code, tries, foundWord, attemptId }) {
   const player = upsertPlayer(playerId, '');
   const boothId = normalizeBooth(booth);
 
@@ -496,7 +482,7 @@ function finishAttempt({ playerId, booth, won, code, tries, foundWord }) {
     return null;
   }
 
-  const attempt = findLatestAttempt(player.id, boothId);
+  const attempt = findPlayerAttempt(player.id, boothId, attemptId);
   if (!attempt) {
     return null;
   }
@@ -523,7 +509,7 @@ function finishAttempt({ playerId, booth, won, code, tries, foundWord }) {
   return attempt;
 }
 
-function abandonAttempt({ playerId, booth }) {
+function abandonAttempt({ playerId, booth, attemptId }) {
   const player = upsertPlayer(playerId, '');
   const boothId = normalizeBooth(booth);
 
@@ -531,7 +517,7 @@ function abandonAttempt({ playerId, booth }) {
     return null;
   }
 
-  const attempt = findLatestAttempt(player.id, boothId);
+  const attempt = findPlayerAttempt(player.id, boothId, attemptId);
   if (attempt?.status === 'playing') {
     attempt.status = 'abandoned';
     attempt.endedAt = now();
@@ -674,7 +660,13 @@ function buildDashboard() {
       totalTimeMs += attemptDuration(attempt);
     }
 
-    const hasPass = totalCheckpoints > 0 && seals >= totalCheckpoints;
+    const codes = Object.fromEntries(
+      [...wins]
+        .filter(([, attempt]) => attempt.code)
+        .map(([booth, attempt]) => [booth, attempt.code]),
+    );
+    const passWords = Object.keys(codes).length;
+    const hasPass = passWords >= PASS_WORD_COUNT;
     const lastAttemptAt = attempts.reduce(
       (latest, attempt) => (attempt.endedAt && attempt.endedAt > latest ? attempt.endedAt : latest),
       '',
@@ -689,12 +681,14 @@ function buildDashboard() {
       seals,
       totalTries,
       totalTimeMs,
-      progress: totalCheckpoints ? Math.min(100, Math.round((seals / totalCheckpoints) * 100)) : 0,
+      progress: Math.min(
+        100,
+        Math.round((Math.min(passWords, PASS_WORD_COUNT) / PASS_WORD_COUNT) * 100),
+      ),
+      passWords,
       hasPass,
       checkpointResults,
-      codes: Object.fromEntries(
-        [...wins].filter(([, attempt]) => attempt.code).map(([booth, attempt]) => [booth, attempt.code]),
-      ),
+      codes,
     };
   });
 
@@ -813,6 +807,11 @@ function buildDashboard() {
 
   return {
     generatedAt: now(),
+    storage: database?.kind || 'unknown',
+    storageTarget: database?.describe?.() || null,
+    storageHealthy: !lastPersistError,
+    lastSaveError: lastPersistError || null,
+    lastSavedAt: lastPersistAt,
     totals: {
       players: players.length,
       activePlayers: leaderboard.length,
@@ -822,6 +821,7 @@ function buildDashboard() {
       answers: activity.length,
     },
     totalCheckpoints,
+    passWordsRequired: PASS_WORD_COUNT,
     leaderboard,
     players: playerRows,
     checkpoints: checkpointRows,
@@ -845,7 +845,15 @@ function parseCookies(header) {
       continue;
     }
 
-    cookies[part.slice(0, index).trim()] = decodeURIComponent(part.slice(index + 1).trim());
+    const name = part.slice(0, index).trim();
+    const value = part.slice(index + 1).trim();
+
+    try {
+      cookies[name] = decodeURIComponent(value);
+    } catch {
+      // Ignore malformed cookie encoding instead of failing the request.
+      cookies[name] = value;
+    }
   }
 
   return cookies;
@@ -853,6 +861,16 @@ function parseCookies(header) {
 
 function sessionTokenFromRequest(request) {
   return parseCookies(request.headers.cookie).ph_host;
+}
+
+function pruneHostSessions() {
+  const timestamp = Date.now();
+
+  for (const [token, expiresAt] of sessions) {
+    if (expiresAt <= timestamp) {
+      sessions.delete(token);
+    }
+  }
 }
 
 function isHostAuthenticated(request) {
@@ -872,8 +890,39 @@ function isHostAuthenticated(request) {
   return true;
 }
 
+function isPrivateAddress(address) {
+  const value = String(address || '').replace(/^::ffff:/i, '');
+
+  if (!net.isIP(value)) {
+    return false;
+  }
+
+  return (
+    value === '127.0.0.1' ||
+    value === '::1' ||
+    value.startsWith('10.') ||
+    /^192\.168\./.test(value) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(value) ||
+    /^f[cd][0-9a-f]{2}:/i.test(value)
+  );
+}
+
 function clientAddress(request) {
-  return request.socket.remoteAddress || 'unknown';
+  const socketAddress = request.socket.remoteAddress || 'unknown';
+
+  // cPanel/Passenger connects through localhost. Use the proxy's forwarded
+  // address only for private/loopback sockets so direct clients cannot spoof it.
+  if (isPrivateAddress(socketAddress)) {
+    const forwarded = String(request.headers['x-forwarded-for'] || '')
+      .split(',')[0]
+      .trim();
+
+    if (net.isIP(forwarded)) {
+      return forwarded;
+    }
+  }
+
+  return socketAddress;
 }
 
 function loginIsBlocked(address) {
@@ -903,12 +952,15 @@ function recordLoginFailure(address) {
 }
 
 function requestIsSecure(request) {
+  if (COOKIE_SECURE_SETTING !== null) {
+    return COOKIE_SECURE_SETTING;
+  }
+
   const forwarded = String(request.headers['x-forwarded-proto'] || '')
     .split(',')[0]
     .trim()
     .toLowerCase();
   return (
-    COOKIE_SECURE_SETTING ||
     forwarded === 'https' ||
     Boolean(request.socket.encrypted) ||
     IS_PRODUCTION
@@ -935,19 +987,118 @@ function playerSessionToken(request) {
   return parseCookies(request.headers.cookie)[PLAYER_COOKIE] || '';
 }
 
+const playerAuthCache = new Map();
+const PLAYER_AUTH_CACHE_MS = 60 * 1000;
+
+function bearerToken(request) {
+  const header = String(request.headers.authorization || '').trim();
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  return match ? match[1].trim() : '';
+}
+
+function hashToken(token) {
+  return crypto.createHash('sha256').update(String(token)).digest('hex');
+}
+
+function profilePictureFromSupabaseUser(user) {
+  const metadata = user?.user_metadata || {};
+  return safeGooglePicture(metadata.avatar_url || metadata.picture || '');
+}
+
+function profileNameFromSupabaseUser(user) {
+  const metadata = user?.user_metadata || {};
+  const requested = sanitizeName(
+    metadata.name || metadata.full_name || metadata.display_name || '',
+  );
+
+  if (requested) {
+    return requested;
+  }
+
+  const email = normalizeEmail(user?.email || '');
+  const local = email ? sanitizeName(email.split('@')[0].replace(/[._-]+/g, ' ')) : '';
+  return local || 'Hunter';
+}
+
+function playerIdForSupabase(userId) {
+  const clean = String(userId || '').replace(/[^A-Za-z0-9_-]/g, '');
+  return `P-${clean}`.slice(0, 40);
+}
+
+function profileToUser(profile) {
+  if (!profile) {
+    return null;
+  }
+
+  return {
+    id: profile.id,
+    playerId: profile.player_id,
+    name: profile.name,
+    email: profile.email || '',
+    picture: profile.picture || '',
+    provider: profile.provider === 'google' ? 'google' : 'manual',
+    passPhrase: Array.isArray(profile.pass_phrase) ? profile.pass_phrase.slice(0, 5) : null,
+  };
+}
+
+async function ensureProfile(authUser) {
+  const existing = await database.getProfile(authUser.id);
+  const rawEmail = normalizeEmail(authUser.email || '');
+  const email = isValidEmail(rawEmail) ? rawEmail : '';
+  const provider = authUser.app_metadata?.provider === 'google' ? 'google' : 'manual';
+  const picture = profilePictureFromSupabaseUser(authUser);
+  const name = existing?.name || profileNameFromSupabaseUser(authUser);
+  const nowIso = now();
+
+  const profile = {
+    id: authUser.id,
+    player_id: existing?.player_id || playerIdForSupabase(authUser.id),
+    name,
+    email: email || existing?.email || '',
+    provider: existing?.provider || provider,
+    picture: existing?.picture || picture || null,
+    pass_phrase: Array.isArray(existing?.pass_phrase) ? existing.pass_phrase : null,
+    created_at: existing?.created_at || nowIso,
+    last_login: nowIso,
+  };
+
+  const needsWrite =
+    !existing ||
+    existing.email !== profile.email ||
+    existing.provider !== profile.provider ||
+    existing.name !== profile.name ||
+    (existing.picture || null) !== profile.picture;
+
+  const saved = needsWrite ? await database.upsertProfile(profile) : existing;
+  return profileToUser(saved);
+}
+
 async function getPlayerUser(request) {
-  const token = playerSessionToken(request);
+  const token = bearerToken(request);
 
   if (!token) {
     return null;
   }
 
-  const user = await database.getSessionUser(hashSessionToken(token), now());
+  const cacheKey = hashToken(token);
+  const cached = playerAuthCache.get(cacheKey);
 
-  if (!user) {
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+
+  const { data, error } = await database.client.auth.getUser(token);
+
+  if (error || !data?.user) {
+    playerAuthCache.delete(cacheKey);
     return null;
   }
 
+  const user = await ensureProfile(data.user);
+  playerAuthCache.set(cacheKey, {
+    user,
+    expiresAt: Date.now() + PLAYER_AUTH_CACHE_MS,
+  });
   return user;
 }
 
@@ -960,41 +1111,6 @@ async function requirePlayer(request, response) {
   }
 
   return user;
-}
-
-async function buildPlayerSessionCookie(request, user) {
-  const oldToken = playerSessionToken(request);
-
-  if (oldToken) {
-    await database.deleteSession(hashSessionToken(oldToken));
-  }
-
-  const token = createSessionToken();
-  const createdAt = now();
-  const expiresAt = new Date(Date.now() + PLAYER_SESSION_MS).toISOString();
-  await database.createSession({
-    tokenHash: hashSessionToken(token),
-    userId: user.id,
-    createdAt,
-    expiresAt,
-  });
-
-  return sessionCookie(
-    request,
-    PLAYER_COOKIE,
-    token,
-    Math.floor(PLAYER_SESSION_MS / 1000),
-  );
-}
-
-async function clearPlayerSession(request) {
-  const token = playerSessionToken(request);
-
-  if (token) {
-    await database.deleteSession(hashSessionToken(token));
-  }
-
-  return sessionCookie(request, PLAYER_COOKIE, '', 0);
 }
 
 function publicUser(user) {
@@ -1038,52 +1154,11 @@ function playerProgress(playerId) {
   return { stages, verified: false };
 }
 
-function playerIdForManual() {
-  return `P-${crypto.randomBytes(8).toString('hex').toUpperCase()}`;
-}
-
-function playerIdForGoogle(sub) {
-  const safe = String(sub ?? '')
-    .replace(/[^A-Za-z0-9_-]/g, '')
-    .slice(0, 36);
-  return safe ? `G-${safe}` : playerIdForManual();
-}
-
-function authAttemptKey(request, identifier = '') {
-  return `${clientAddress(request)}:${String(identifier).toLowerCase()}`;
-}
-
-function authIsBlocked(key) {
-  const record = playerAuthAttempts.get(key);
-
-  if (!record) {
-    return false;
-  }
-
-  if (record.resetAt <= Date.now()) {
-    playerAuthAttempts.delete(key);
-    return false;
-  }
-
-  return record.count >= 12;
-}
-
-function recordAuthFailure(key) {
-  const current = playerAuthAttempts.get(key);
-
-  if (!current || current.resetAt <= Date.now()) {
-    playerAuthAttempts.set(key, { count: 1, resetAt: Date.now() + 15 * 60 * 1000 });
-    return;
-  }
-
-  current.count += 1;
-}
-
-function clearAuthFailures(key) {
-  playerAuthAttempts.delete(key);
-}
-
 function requestOriginAllowed(request) {
+  if (String(request.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    return false;
+  }
+
   const origin = String(request.headers.origin || '').trim();
 
   if (!origin) {
@@ -1104,14 +1179,30 @@ function requestOriginAllowed(request) {
 function readBody(request) {
   return new Promise((resolve, reject) => {
     let size = 0;
+    let settled = false;
     const chunks = [];
 
+    const fail = (message, statusCode = 400) => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+      const error = new Error(message);
+      error.statusCode = statusCode;
+      reject(error);
+    };
+
     request.on('data', (chunk) => {
+      if (settled) {
+        return;
+      }
+
       size += chunk.length;
 
       if (size > MAX_BODY) {
-        reject(new Error('Request body is too large.'));
-        request.destroy();
+        fail('Request body is too large.', 413);
+        request.resume();
         return;
       }
 
@@ -1119,19 +1210,40 @@ function readBody(request) {
     });
 
     request.on('end', () => {
+      if (settled) {
+        return;
+      }
+
+      settled = true;
+
       if (!chunks.length) {
         resolve({});
         return;
       }
 
+      let parsed;
+
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       } catch {
-        reject(new Error('Invalid JSON body.'));
+        const error = new Error('Invalid JSON body.');
+        error.statusCode = 400;
+        reject(error);
+        return;
       }
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const error = new Error('Request body must be a JSON object.');
+        error.statusCode = 400;
+        reject(error);
+        return;
+      }
+
+      resolve(parsed);
     });
 
-    request.on('error', reject);
+    request.on('aborted', () => fail('Request was aborted.', 400));
+    request.on('error', () => fail('Request failed while reading the body.', 400));
   });
 }
 
@@ -1156,8 +1268,18 @@ function sendEmpty(response, statusCode, headers = {}) {
   response.end();
 }
 
-async function getGoogleClientId() {
-  return String(process.env.GOOGLE_CLIENT_ID ?? '').trim();
+function getSupabasePublicConfig() {
+  return {
+    url: String(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '')
+      .trim()
+      .replace(/\/+$/, ''),
+    anonKey: String(
+      process.env.SUPABASE_ANON_KEY ||
+        process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+        process.env.SUPABASE_PUBLISHABLE_KEY ||
+        '',
+    ).trim(),
+  };
 }
 
 let cachedBuild = { at: 0, id: '' };
@@ -1169,7 +1291,7 @@ async function getBuildId() {
 
   const files = ['index.html', 'host.html', 'css/styles.css', 'css/host.css', 'server.js'];
 
-  for (const directory of ['js', 'lib']) {
+  for (const directory of ['js', 'js/vendor', 'lib']) {
     try {
       const entries = await fsp.readdir(path.join(ROOT, directory), { withFileTypes: true });
       for (const entry of entries) {
@@ -1258,210 +1380,6 @@ function isProfilePicture(value) {
   );
 }
 
-async function handleAuthRegister(request, response) {
-  const body = await readBody(request);
-  const nameCheck = validateName(body.name);
-  const email = normalizeEmail(body.email);
-  const passwordCheck = validatePassword(body.password);
-  const key = authAttemptKey(request, `register:${email}`);
-
-  if (authIsBlocked(key)) {
-    sendJson(response, 429, { error: 'Too many attempts. Try again later.' });
-    return;
-  }
-
-  if (!nameCheck.ok || !isValidEmail(email) || !passwordCheck.ok) {
-    recordAuthFailure(key);
-    sendJson(response, 400, {
-      error:
-        (nameCheck.ok ? '' : nameCheck.error) ||
-        (isValidEmail(email) ? '' : 'Enter a valid email address.') ||
-        passwordCheck.error,
-    });
-    return;
-  }
-
-  const existing = await database.findUserByProviderEmail('manual', email);
-
-  if (existing) {
-    recordAuthFailure(key);
-    sendJson(response, 409, { error: 'That email cannot be used for a new account.' });
-    return;
-  }
-
-  const timestamp = now();
-  let user;
-
-  try {
-    user = await database.createUser({
-      playerId: playerIdForManual(),
-      name: nameCheck.name,
-      email,
-      emailNormalized: email,
-      passwordHash: await hashPassword(passwordCheck.password),
-      googleSub: '',
-      picture: '',
-      googlePicture: '',
-      provider: 'manual',
-      passPhrase: null,
-      createdAt: timestamp,
-      lastLogin: timestamp,
-    });
-  } catch (error) {
-    if (mysqlErrorCode(error) === 'ER_DUP_ENTRY') {
-      sendJson(response, 409, { error: 'That email cannot be used for a new account.' });
-      return;
-    }
-
-    throw error;
-  }
-
-  clearAuthFailures(key);
-  const cookie = await buildPlayerSessionCookie(request, user);
-  sendJson(
-    response,
-    200,
-    {
-      ok: true,
-      authenticated: true,
-      user: publicUser(user),
-      progress: playerProgress(user.playerId),
-    },
-    { 'Set-Cookie': cookie },
-  );
-}
-
-async function handleAuthLogin(request, response) {
-  const body = await readBody(request);
-  const email = normalizeEmail(body.email);
-  const password = String(body.password ?? '');
-  const key = authAttemptKey(request, `login:${email}`);
-
-  if (authIsBlocked(key)) {
-    sendJson(response, 429, { error: 'Too many attempts. Try again later.' });
-    return;
-  }
-
-  if (!isValidEmail(email) || password.length > 128) {
-    recordAuthFailure(key);
-    sendJson(response, 401, { error: 'Incorrect email or password.' });
-    return;
-  }
-
-  const user = await database.findUserByProviderEmail('manual', email);
-  const passwordMatchesAccount = await verifyPassword(
-    password,
-    user?.passwordHash || dummyPasswordHash,
-  );
-
-  if (!user || !passwordMatchesAccount) {
-    recordAuthFailure(key);
-    sendJson(response, 401, { error: 'Incorrect email or password.' });
-    return;
-  }
-
-  clearAuthFailures(key);
-  const timestamp = now();
-  await database.touchUserLastLogin(user.id, timestamp);
-  user.lastLogin = timestamp;
-  const cookie = await buildPlayerSessionCookie(request, user);
-  sendJson(
-    response,
-    200,
-    {
-      ok: true,
-      authenticated: true,
-      user: publicUser(user),
-      progress: playerProgress(user.playerId),
-    },
-    { 'Set-Cookie': cookie },
-  );
-}
-
-async function handleAuthGoogle(request, response) {
-  const clientId = await getGoogleClientId();
-
-  if (!clientId) {
-    sendJson(response, 503, { error: 'Google login is not configured.' });
-    return;
-  }
-
-  const body = await readBody(request);
-  let profile;
-
-  try {
-    profile = await verifyGoogleAccessToken(body.accessToken, clientId);
-  } catch (error) {
-    sendJson(response, 401, { error: error.message || 'Google sign-in failed.' });
-    return;
-  }
-
-  const email = normalizeEmail(profile.email);
-
-  if (!isValidEmail(email)) {
-    sendJson(response, 401, { error: 'Google did not return a valid email address.' });
-    return;
-  }
-
-  const timestamp = now();
-  const name =
-    sanitizeName(profile.name) ||
-    sanitizeName(email.split('@')[0]) ||
-    'Google Hunter';
-  const picture = safeGooglePicture(profile.picture);
-  let user = await database.findUserByGoogleSub(profile.sub);
-
-  if (user) {
-    await database.updateGoogleUser(user.id, {
-      name,
-      email,
-      emailNormalized: email,
-      picture,
-      lastLogin: timestamp,
-    });
-    user = await database.getUserById(user.id);
-  } else {
-    try {
-      user = await database.createUser({
-        playerId: playerIdForGoogle(profile.sub),
-        name,
-        email,
-        emailNormalized: email,
-        passwordHash: '',
-        googleSub: profile.sub,
-        picture,
-        googlePicture: picture,
-        provider: 'google',
-        passPhrase: null,
-        createdAt: timestamp,
-        lastLogin: timestamp,
-      });
-    } catch (error) {
-      if (mysqlErrorCode(error) === 'ER_DUP_ENTRY') {
-        sendJson(response, 409, {
-          error: 'That Google account is already linked to another profile.',
-        });
-        return;
-      }
-
-      throw error;
-    }
-  }
-
-  const cookie = await buildPlayerSessionCookie(request, user);
-  sendJson(
-    response,
-    200,
-    {
-      ok: true,
-      authenticated: true,
-      user: publicUser(user),
-      progress: playerProgress(user.playerId),
-    },
-    { 'Set-Cookie': cookie },
-  );
-}
-
 async function handleAuthMe(request, response) {
   const user = await getPlayerUser(request);
 
@@ -1475,11 +1393,6 @@ async function handleAuthMe(request, response) {
     user: publicUser(user),
     progress: playerProgress(user.playerId),
   });
-}
-
-async function handleAuthLogout(request, response) {
-  const cookie = await clearPlayerSession(request);
-  sendJson(response, 200, { ok: true }, { 'Set-Cookie': cookie });
 }
 
 async function handleProfilePhoto(request, response) {
@@ -1497,12 +1410,13 @@ async function handleProfilePhoto(request, response) {
     return;
   }
 
-  await database.updateUserPicture(user.id, picture);
-  const updated = await database.getUserById(user.id);
+  const updated = await database.updateProfilePicture(user.id, picture);
+  playerAuthCache.clear();
+  const updatedUser = profileToUser(updated);
   sendJson(response, 200, {
     ok: true,
-    user: publicUser(updated),
-    progress: playerProgress(updated.playerId),
+    user: publicUser(updatedUser),
+    progress: playerProgress(updatedUser.playerId),
   });
 }
 
@@ -1526,7 +1440,8 @@ async function handleProfilePassPhrase(request, response) {
     return;
   }
 
-  await database.updateUserPassPhrase(user.id, words);
+  await database.updateProfilePassPhrase(user.id, words);
+  playerAuthCache.clear();
   sendJson(response, 200, { ok: true, passPhrase: words });
 }
 
@@ -1536,28 +1451,8 @@ async function handleApi(request, response, pathname) {
     return;
   }
 
-  if (request.method === 'POST' && pathname === '/api/auth/register') {
-    await handleAuthRegister(request, response);
-    return;
-  }
-
-  if (request.method === 'POST' && pathname === '/api/auth/login') {
-    await handleAuthLogin(request, response);
-    return;
-  }
-
-  if (request.method === 'POST' && pathname === '/api/auth/google') {
-    await handleAuthGoogle(request, response);
-    return;
-  }
-
   if (request.method === 'GET' && pathname === '/api/auth/me') {
     await handleAuthMe(request, response);
-    return;
-  }
-
-  if (request.method === 'POST' && pathname === '/api/auth/logout') {
-    await handleAuthLogout(request, response);
     return;
   }
 
@@ -1694,6 +1589,7 @@ async function handleApi(request, response, pathname) {
     }
 
     loginFailures.delete(clientAddress(request));
+    pruneHostSessions();
     const token = crypto.randomBytes(24).toString('hex');
     sessions.set(token, Date.now() + SESSION_TTL);
     sendJson(
@@ -1744,7 +1640,39 @@ async function handleApi(request, response, pathname) {
   }
 
   if (request.method === 'GET' && pathname === '/api/config') {
-    sendJson(response, 200, { googleClientId: await getGoogleClientId() });
+    const supabase = getSupabasePublicConfig();
+    sendJson(response, 200, {
+      supabaseUrl: supabase.url,
+      supabaseAnonKey: supabase.anonKey,
+      storage: database?.kind || 'unknown',
+      storageHealthy: !lastPersistError,
+    });
+    return;
+  }
+
+  if (request.method === 'GET' && pathname === '/api/host/diagnostics') {
+    if (!isHostAuthenticated(request)) {
+      sendJson(response, 401, { error: 'Host login required.' });
+      return;
+    }
+
+    sendJson(response, 200, {
+      generatedAt: now(),
+      storage: database?.kind || 'unknown',
+      target: database?.describe?.() || { kind: database?.kind || 'unknown' },
+      database: await database.stats(),
+      state: {
+        players: Object.keys(store.players).length,
+        booths: Object.keys(store.booths).length,
+        attempts: store.attempts.length,
+      },
+      build: await getBuildId(),
+      save: {
+        healthy: !lastPersistError,
+        lastError: lastPersistError || null,
+        lastSavedAt: lastPersistAt,
+      },
+    });
     return;
   }
 
@@ -1773,6 +1701,17 @@ async function handleApi(request, response, pathname) {
       return;
     }
 
+    if (booth.conflict) {
+      const existing = booth.booth;
+      sendJson(response, 409, {
+        error: `Booth ${existing.id} is already registered as ${normalizeGame(
+          existing.game,
+        ).toUpperCase()}. Use a new booth ID or keep its existing game and letters.`,
+        booth: existing,
+      });
+      return;
+    }
+
     await persist();
     sendJson(response, 200, { ok: true, booth });
     return;
@@ -1787,7 +1726,9 @@ function decodeStaticPath(pathname) {
 
     if (
       decoded.includes('\0') ||
-      decoded.split(/[\\/]/).some((segment) => segment === '..')
+      decoded
+        .split(/[\\/]/)
+        .some((segment) => segment === '..' || segment.startsWith('.'))
     ) {
       return null;
     }
@@ -1889,11 +1830,27 @@ async function serveStatic(request, response, pathname) {
 }
 
 async function handleRequest(request, response) {
-  const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-
   try {
+    const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+
     if (url.pathname === '/health') {
-      sendJson(response, 200, { ok: true });
+      try {
+        await database.ping();
+        const healthy = !lastPersistError;
+        sendJson(response, healthy ? 200 : 503, {
+          ok: healthy,
+          storage: database.kind,
+          database: 'connected',
+          save: healthy ? 'ok' : 'error',
+        });
+      } catch (error) {
+        console.error('[health] Database check failed:', error.message);
+        sendJson(response, 503, {
+          ok: false,
+          storage: database?.kind || 'unknown',
+          database: 'unavailable',
+        });
+      }
       return;
     }
 
@@ -1904,8 +1861,16 @@ async function handleRequest(request, response) {
 
     await serveStatic(request, response, url.pathname);
   } catch (error) {
+    console.error('[request]', error);
+
     if (!response.headersSent) {
-      sendJson(response, 500, { error: error.message || 'Server error.' });
+      const statusCode = Number(error.statusCode) || (error.code === 'ERR_INVALID_URL' ? 400 : 500);
+      sendJson(response, statusCode, {
+        error:
+          statusCode >= 500 && IS_PRODUCTION
+            ? 'Server error.'
+            : error.message || 'Request failed.',
+      });
     } else {
       response.destroy();
     }
@@ -1928,15 +1893,36 @@ function lanAddresses() {
 
 async function main() {
   await initData();
-  const googleConfigured = Boolean(await getGoogleClientId());
+
+  if (!ENV_FILE_LOADED && IS_PRODUCTION) {
+    console.warn(`[env] No .env file found at ${path.join(ROOT, '.env')}.`);
+  }
+
+  const maintenance = setInterval(() => {
+    pruneHostSessions();
+    prunePlayerAuthCache();
+    pruneExpiredRecords(loginFailures);
+  }, 10 * 60 * 1000);
+  maintenance.unref();
 
   const server = http.createServer((request, response) => {
-    handleRequest(request, response);
+    handleRequest(request, response).catch((error) => {
+      console.error('[server]', error);
+
+      if (!response.headersSent) {
+        sendJson(response, 500, {
+          error: IS_PRODUCTION ? 'Server error.' : error.message || 'Server error.',
+        });
+      } else {
+        response.destroy();
+      }
+    });
   });
 
   server.listen(PORT, HOST, () => {
     const localAddress = `http://localhost:${PORT}`;
-    const addresses = lanAddresses();
+    const addresses =
+      HOST === '0.0.0.0' || HOST === '::' || HOST === '' ? lanAddresses() : [];
 
     console.log('');
     console.log('  PASS HUNT SERVER');
@@ -1944,15 +1930,20 @@ async function main() {
     console.log(`  Player app    ${localAddress}/`);
     console.log(`  Host login    ${localAddress}/host`);
     console.log(`  Username      ${HOST_USER}`);
-    console.log(`  Password      ${IS_PRODUCTION ? 'set via .env' : hostPassword}`);
     console.log(
-      `  Storage       ${
-        database.kind === 'mysql' ? 'MySQL' : 'development JSON + in-memory accounts'
-      }`,
+      `  Password      ${hostPasswordGenerated ? 'temporary (see warning above)' : 'set via .env'}`,
     );
-    console.log(
-      `  Google login  ${googleConfigured ? 'configured' : 'not configured (see README)'}`,
-    );
+    const databaseTarget = database.describe?.();
+    const storageLabel =
+      database.kind === 'supabase'
+        ? `Supabase (${databaseTarget?.database || 'profiles + app_state'} @ ${
+            databaseTarget?.host || 'unknown host'
+          })`
+        : database.kind || 'unknown';
+
+    console.log(`  Storage       ${storageLabel}`);
+    console.log(`  Environment   ${process.env.NODE_ENV || 'unset'}`);
+    console.log('  Auth          Supabase Auth');
     console.log('  ─────────────────────────────────────────');
 
     for (const address of addresses) {
@@ -1969,7 +1960,12 @@ async function main() {
 
   const shutdown = async () => {
     server.close();
-    await persist();
+
+    try {
+      await persist();
+    } catch {
+      // The failure is already logged; continue closing the pool.
+    }
 
     if (database) {
       await database.close();

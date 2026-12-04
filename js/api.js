@@ -1,4 +1,6 @@
-const REQUEST_TIMEOUT = 8000;
+import { getAccessToken } from './supabase-client.js';
+
+const REQUEST_TIMEOUT = 10000;
 
 let queue = Promise.resolve();
 let unauthorizedHandler = null;
@@ -17,10 +19,11 @@ export function recordStageStart(_player, stage) {
   });
 }
 
-export function recordStageGuess(_player, stage, word) {
+export function recordStageGuess(_player, stage, word, attemptId = null) {
   return enqueue('/api/stages/guess', {
     booth: stage.booth,
     word,
+    attemptId,
   });
 }
 
@@ -28,6 +31,7 @@ export function recordStageFinish(
   _player,
   stage,
   { won, code = null, tries, foundWord = null },
+  attemptId = null,
 ) {
   return enqueue('/api/stages/finish', {
     booth: stage.booth,
@@ -35,42 +39,19 @@ export function recordStageFinish(
     code,
     tries,
     foundWord,
+    attemptId,
   });
 }
 
-export function recordStageAbandon(_player, stage) {
+export function recordStageAbandon(_player, stage, attemptId = null) {
   return enqueue('/api/stages/abandon', {
     booth: stage.booth,
+    attemptId,
   });
 }
 
 export async function fetchSession() {
   return authRequest('/api/auth/me', { method: 'GET' });
-}
-
-export async function registerManual({ name, email, password }) {
-  return authRequest('/api/auth/register', {
-    method: 'POST',
-    body: { name, email, password },
-  });
-}
-
-export async function loginManual({ email, password }) {
-  return authRequest('/api/auth/login', {
-    method: 'POST',
-    body: { email, password },
-  });
-}
-
-export async function loginGoogle(accessToken) {
-  return authRequest('/api/auth/google', {
-    method: 'POST',
-    body: { accessToken },
-  });
-}
-
-export async function logoutSession() {
-  return authRequest('/api/auth/logout', { method: 'POST', body: {} });
 }
 
 export async function updateProfilePhoto(picture) {
@@ -92,23 +73,47 @@ function enqueue(pathname, payload) {
   return queue;
 }
 
+async function requestOptions({ method, body, keepalive = false, signal }) {
+  const token = await getAccessToken();
+  const headers = {};
+
+  if (body !== null) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
+  return {
+    method,
+    headers,
+    body: body === null ? undefined : JSON.stringify(body),
+    credentials: 'same-origin',
+    keepalive,
+    signal,
+  };
+}
+
 async function authRequest(pathname, { method = 'POST', body = null } = {}) {
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
 
   try {
-    const response = await fetch(pathname, {
-      method,
-      headers: body === null ? undefined : { 'Content-Type': 'application/json' },
-      body: body === null ? undefined : JSON.stringify(body),
-      credentials: 'same-origin',
-      signal: controller.signal,
-    });
+    const response = await fetch(
+      pathname,
+      await requestOptions({ method, body, signal: controller.signal }),
+    );
     const payload = await response.json().catch(() => null);
 
     if (!response.ok) {
       const error = new Error(payload?.error || 'The request could not be completed.');
       error.status = response.status;
+
+      if (response.status === 401) {
+        unauthorizedHandler?.();
+      }
+
       throw error;
     }
 
@@ -123,14 +128,15 @@ async function post(pathname, payload) {
   const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
 
   try {
-    const response = await fetch(pathname, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      credentials: 'same-origin',
-      keepalive: true,
-      signal: controller.signal,
-    });
+    const response = await fetch(
+      pathname,
+      await requestOptions({
+        method: 'POST',
+        body: payload,
+        keepalive: true,
+        signal: controller.signal,
+      }),
+    );
 
     if (response.status === 401) {
       unauthorizedHandler?.();

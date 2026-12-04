@@ -1,26 +1,69 @@
 # Pass Hunt — The World Stage
 
-An explorace-style booth hunt. Scan a booth QR, solve a fresh Wordle, Word Zip, or 3×3
+An explorace-style booth hunt. Scan a booth QR, solve a fresh Wordle, Word Zip, or 9×9
 Sudoku challenge, collect one word of your personal Pass sentence, and present the true pass
 at the final gate. A host dashboard tracks players, checkpoint results, answers, and
 collected Pass Words from one small Node server.
 
-Pass Hunt uses vanilla JavaScript and CSS in the browser, plus a Node server backed by MySQL
-for accounts and event data. There is no build step.
+Pass Hunt uses vanilla JavaScript and CSS in the browser, plus a Node server backed by
+**Supabase** for PostgreSQL storage and **Supabase Auth** for player accounts. There is no
+build step and no MySQL database.
 
-## Run it
+## Supabase setup
 
-Requires Node.js 18 or newer and a MySQL/MariaDB database (cPanel MySQL is supported).
+You need a free or paid Supabase project.
 
-1. Create a MySQL database and user in cPanel.
-2. Install dependencies:
+### 1. Create the tables
 
-```bash
-cd Pass_Hunt
-npm install
+Open the Supabase Dashboard → **SQL Editor** → **New query**, paste the contents of
+`db/supabase.sql`, and run it.
+
+This creates:
+
+- `profiles` — one row per player, linked to Supabase Auth.
+- `app_state` — the shared event document (players, booths, attempts, guesses).
+
+Both tables have RLS enabled with no public policies. The browser never talks to these
+tables directly; the Node server uses the service-role key.
+
+### 2. Configure player sign-in
+
+In Supabase Dashboard → **Authentication**:
+
+- **Email** provider: enabled by default.
+- For a smooth event, open **Providers → Email** and turn off **Confirm email**. If you
+  leave it on, players must click the confirmation link before they can log in. The app
+  handles both states.
+- If you leave confirmations on, configure custom SMTP under **Authentication → Emails**;
+  the built-in sender has strict rate limits.
+- **Google**: open **Providers → Google**, enable it, and paste the Google OAuth client ID
+  and secret from Google Cloud. In Google Cloud, add this **Authorized redirect URI**:
+
+```text
+https://<your-project-ref>.supabase.co/auth/v1/callback
 ```
 
-3. Copy the environment template and fill in the real values:
+- Under **Authentication → URL Configuration**, set the **Site URL** to your app origin
+  (for example `https://passhunt.example.com`) and add redirect URLs for every origin you
+  use, including the cPanel domain and `http://localhost:8000/**` for local testing.
+
+Supabase handles Google OAuth as a full-page redirect. It does not use popups, so popup
+blockers are no longer a problem.
+
+### 3. Get the keys
+
+Supabase Dashboard → **Project Settings → API**:
+
+- **Project URL** → `SUPABASE_URL`
+- **anon / public / publishable key** → `SUPABASE_ANON_KEY` (safe for the browser)
+- **service_role / secret key** → `SUPABASE_SERVICE_ROLE_KEY` (**server only — never expose it**)
+
+The code also accepts `NEXT_PUBLIC_SUPABASE_URL`,
+`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, and `SUPABASE_SECRET_KEY` as aliases.
+The publishable/anon key cannot read `profiles` or `app_state` because RLS has no public
+policies; the secret/service-role key is required on the server.
+
+### 4. Configure `.env`
 
 ```bash
 cp .env.example .env
@@ -29,103 +72,112 @@ cp .env.example .env
 ```dotenv
 NODE_ENV=production
 PORT=8000
-HOST=0.0.0.0
-DB_HOST=localhost
-DB_PORT=3306
-DB_NAME=cpaneluser_passhunt
-DB_USER=cpaneluser_passhunt
-DB_PASSWORD=the-database-password
-DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true
+HOST=127.0.0.1
+
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+
 HOST_USER=admin
 HOST_PASSWORD=a-strong-host-password
-GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-PLAYER_SESSION_DAYS=30
 ```
 
-4. Start the app:
+The server refuses to start without all three Supabase values. There is no hidden MySQL or
+JSON fallback that can silently receive the data instead.
+
+### 5. Install and run
 
 ```bash
+npm install
+npm run db:check
 npm start
 ```
-
-Or:
-
-```bash
-node server.js
-```
-
-The server creates its MySQL tables automatically on first start. If the database user does
-not have `CREATE TABLE` permission, import `db/schema.sql` through phpMyAdmin first.
-
-When the state table is empty and `data/passhunt.json` exists, the server imports the old
-JSON event data once. After that, MySQL is the source of truth and the JSON file can be
-removed.
 
 Then open:
 
 - **Player app** — <http://localhost:8000/>
 - **Host control** — <http://localhost:8000/host>
 
-Host credentials come from `.env`:
+Host credentials still come from `HOST_USER` / `HOST_PASSWORD` in `.env`. They are separate
+from player Supabase accounts.
 
-```text
-HOST_USER / HOST_PASSWORD
-```
-
-The server loads `.env` from the project root. Values already present in the environment
-take precedence, so cPanel/Passenger settings override `.env`. `.env` is gitignored and is
-never served by the static file handler.
-
-Environment variables:
+## Environment variables
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8000` | HTTP port |
-| `HOST` | `0.0.0.0` | Network interface to bind |
-| `NODE_ENV` | `production` in deployment | Use `production` on cPanel; `development` enables the local JSON fallback |
+| `HOST` | `127.0.0.1` | Network interface; use `0.0.0.0` only for a trusted LAN |
+| `NODE_ENV` | `production` in deployment | Set `production` on cPanel |
+| `SUPABASE_URL` | required | Supabase project URL |
+| `SUPABASE_ANON_KEY` | required | Public/publishable key used by Supabase Auth in the browser |
+| `SUPABASE_SERVICE_ROLE_KEY` | required | Server-only service_role/secret key for profiles and event data |
 | `HOST_USER` | `admin` | Host dashboard username |
-| `HOST_PASSWORD` | required in production | Host dashboard password |
-| `DB_HOST` | required in production | MySQL host |
-| `DB_PORT` | `3306` | MySQL port |
-| `DB_NAME` | required in production | MySQL database |
-| `DB_USER` | required in production | MySQL user |
-| `DB_PASSWORD` | required in production | MySQL password |
-| `DB_CONNECTION_LIMIT` | `5` | MySQL pool size |
-| `DB_SSL` | `false` | Enable SSL for MySQL |
-| `DB_ALLOW_PUBLIC_KEY_RETRIEVAL` | `true` | Allow MySQL 8 caching_sha2 authentication on localhost/private DBs |
-| `GOOGLE_CLIENT_ID` | empty | Google OAuth web client ID |
-| `PLAYER_SESSION_DAYS` | `30` | Player session lifetime |
-| `COOKIE_SECURE` | auto on HTTPS | Force Secure cookies |
+| `HOST_PASSWORD` | required | Host dashboard password; at least 10 characters in production |
+| `COOKIE_SECURE` | auto | Override host-cookie Secure mode; use `false` only on plain HTTP |
 
-### cPanel deployment
+The server loads `.env` from the project root. Non-empty values already present in the
+environment take precedence, so cPanel/Passenger settings override `.env`; empty environment
+variables do not hide values from `.env`.
 
-0. Back up `data/passhunt.json` and stop the old Node app so it cannot write to the JSON
-   file during the migration.
-1. In cPanel, create a MySQL database and MySQL user, and give that user all privileges on
-   the database.
-2. Upload the project outside `public_html` if possible. Keep `.env`, `data/`, `lib/`, and
-   `db/` out of any directly public directory.
-3. In **Setup Node.js App**, set the application root to the project folder, the startup file
+## cPanel deployment
+
+1. Upload the project outside `public_html` if possible. Keep `.env` out of any directly
+   public directory.
+2. In **Setup Node.js App**, set the application root to the project folder, the startup file
    to `server.js`, and run **Run NPM Install** (or `npm install` over SSH).
-4. Create the production `.env` with the database, host login, and Google values.
-5. Restart the Node application, then open `/health` and `/api/config` to verify it.
-6. The first start imports an existing `data/passhunt.json` into MySQL. After confirming the
-   host dashboard has the old data, delete the JSON file.
-7. Use HTTPS on the custom domain. Cookies are automatically marked `Secure` in production.
+3. Create `.env` with the Supabase keys and host login.
+4. Restart the application.
+5. Open `/health` and `/api/config` to verify the server and Supabase connection.
 
-If MySQL reports that the application user cannot create tables, import `db/schema.sql`
-through phpMyAdmin and restart.
+A correct startup banner includes:
 
-If Apache serves the application folder directly, disable directory listings and deny
-dotfiles, `data/`, `lib/`, and `db/`. The safest option is to keep `.env` outside
-`public_html` entirely.
+```text
+Storage       Supabase (profiles + app_state @ your-project.supabase.co)
+Auth          Supabase Auth
+```
 
-A correct production startup banner includes **Storage MySQL**. If it says
-`development JSON + in-memory accounts`, the production `.env` is not being loaded or the
-`DB_*` variables are incomplete. If the app cannot start at all in production, it is
-intentionally refusing to fall back to local storage.
+If the domain shows an Apache **Index of /** page, the domain is serving `public_html`
+directly and is not connected to the Node app. Fix the application root/Passenger mapping:
 
-### Camera notes
+1. In cPanel, open **Setup Node.js App** and edit the application for the domain.
+2. Set **Application root** to the folder containing `server.js` and **Application URL** to
+   the domain.
+3. Set **Application startup file** to `server.js`, save, run **Run NPM Install**, and
+   restart.
+4. Open `/health`. It must return JSON, not an Apache listing or 404.
+
+Run exactly **one Node process** for the event. Event data is loaded into memory and written
+back as one JSON document in `app_state`, and host sessions are kept in memory. Multiple
+Passenger workers would overwrite each other’s snapshots, so keep the cPanel process/pool
+size at one.
+
+## Check what storage the running app is using
+
+1. Open `/health`. A healthy Supabase deployment returns:
+
+```json
+{ "ok": true, "storage": "supabase", "database": "connected", "save": "ok" }
+```
+
+2. Open `/api/config`. It returns the Supabase URL, the public anon key, `"storage":
+   "supabase"`, and `storageHealthy`.
+3. Open `/host`. The login page and dashboard header show a `SUPABASE` badge, or a red
+   `SAVE ERROR` / `NO STORAGE` badge.
+4. On the server, run:
+
+```bash
+npm run db:check
+```
+
+The check prints the loaded `.env`, Supabase project host, connection status, profile count,
+`app_state` size, event player/booth/attempt counts, and a safe write test when the state
+row already exists. It never prints keys or account data.
+
+Logging in creates a `profiles` row only when the server first sees the Supabase user.
+Starting a booth adds event data to `app_state`. Logging in alone does not add an event
+player.
+
+## Camera notes
 
 The in-app camera uses `getUserMedia`, which browsers only allow on `localhost` or over
 HTTPS. On a LAN over plain HTTP, players can still upload a saved QR image or enter the
@@ -135,54 +187,10 @@ For phone camera scanning at a real event, serve the app through HTTPS with a tr
 certificate or a trusted HTTPS tunnel/reverse proxy. Open the host page from the same
 public/LAN URL that players will use so generated QR links point to the right origin.
 
-### Google sign-in and manual accounts
-
-On first load, players must authenticate. They can either:
-
-- Drag the Google switch to sign in with Google, or
-- Use **email & password** to create an account or log in.
-
-There is no guest bypass. A successful account gets a server-stored profile (name, email,
-avatar, and Pass phrase) and an HttpOnly session cookie. Event attempts are linked to the
-server-side account, not to a client-supplied player ID.
-
-Older browser-only profiles are not accounts. After this deployment, players register or
-log in once; when they do so in the same browser, their existing local Pass phrase and
-cleared-booth progress are merged into the account.
-
-Manual passwords use Node's **scrypt** with a random per-user salt and are never stored in
-plain text. Login and registration are rate-limited, login errors are generic, sessions are
-hashed in the `sessions` table, and cookies are `HttpOnly`, `SameSite=Lax`, and `Secure` on
-HTTPS.
-
-Google sign-in needs an OAuth 2.0 **Web application** client ID:
-
-1. Create the client in the Google Cloud Console.
-2. Add your player origin under **Authorized JavaScript origins**, for example
-   `http://localhost:8000` and your public HTTPS origin.
-3. Put the client ID in `.env`:
-
-```dotenv
-GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
-```
-
-The client obtains a Google access token; the server verifies it against Google's tokeninfo
-and userinfo endpoints before creating the account. The access token is revoked after use
-and is not stored. If no client ID is set, Google sign-in is disabled but manual email/password
-accounts still work.
-
-If the Google OAuth app is still in testing mode, add the Google accounts you want to allow
-as test users. Quick tunnels get a new origin each time they restart, so update the Google
-authorized origin or use a stable domain for the event.
-
-The avatar beside the settings gear opens a read-only profile showing the account name and
-email. Profile photos can be cropped, zoomed, rotated, and saved to the account. They are
-stored in MySQL as a small JPEG data URL and also cached locally.
-
 ## The player flow
 
-1. **Check-in** — slide the Google switch to sign in, or create/log in with email and
-   password. The account name appears on the host dashboard.
+1. **Check-in** — sign in with Google, or create/log in with email and password. The account
+   name appears on the host dashboard.
 2. **Scan** — use the camera, upload a booth QR image, or enter a manual code.
 3. **Welcome** — the app checks you in and explains the challenge.
 4. **Stage** — solve the challenge. Every run gets a fresh random word or Sudoku grid.
@@ -192,9 +200,9 @@ stored in MySQL as a small JPEG data URL and also cached locally.
 6. **Pass** — after collecting all five Pass Words, write the sentence on the pass screen.
    Word order and punctuation do not matter; the app checks that the words are correct.
 
-Each player account gets a five-word Pass sentence. The phrase is stored with the account
-so it can follow the player to another signed-in device, while local progress is merged with
-the account's server-recorded clears.
+Each player account gets a five-word Pass sentence stored in `profiles.pass_phrase` so it
+follows the player to another signed-in device. Local progress is merged with the account’s
+server-recorded clears after sign-in.
 
 ## Personal settings
 
@@ -234,7 +242,7 @@ the current theme and appearance settings.
 - The target word can be any valid word from the game’s Zip vocabulary, and a valid anagram
   using the checkpoint letters is also accepted when recognized.
 
-### 3×3 Sudoku booth
+### Sudoku booth
 
 - A fresh 9×9 Sudoku grid with 3×3 boxes on every run.
 - Fill every row, column, and 3×3 box with the digits 1–9 exactly once.
@@ -250,7 +258,8 @@ Each player receives a unique five-word grammatical sentence generated at check-
 words are the Pass Words awarded for cleared booths.
 
 - The first five **distinct** booths cleared award the five words.
-- Clearing the same booth again does not generate a second Pass Word.
+- Clearing a sixth or later booth counts on the leaderboard but does not add a sixth Pass
+  Word.
 - The pass screen shows the collected words, and after all five are collected it unlocks a
   sentence field.
 - Write the five words in any order. The app validates the word set and ignores order and
@@ -267,12 +276,18 @@ Open <http://localhost:8000/host> and sign in.
 
 The host QR studio lets you:
 
-- Choose **Wordle**, **Word Zip**, or **Sudoku 3×3**.
+- Choose **Wordle**, **Word Zip**, or **Sudoku 9×9**.
 - Set the booth ID and optional stage name.
 - Choose **5, 6, or 7 Zip checkpoint letters** for Word Zip.
-- Generate and download a booth QR.
+- Register the booth and generate/download its QR.
 - Copy the manual fallback code.
-- Register the booth so it counts toward pass progress.
+
+Registration is required. A player cannot start an unregistered booth, and only registered
+booths count toward the total number of checkpoints. The QR is shown only after registration
+succeeds, so staff cannot print a QR that the server will reject.
+
+Re-registering an existing booth with a different game or Zip letter count is refused. Use a
+new booth ID instead; this keeps previously printed QR codes valid.
 
 There is no fixed “secret word” field anymore. Challenge words and Sudoku grids are generated
 fresh by the player app on every run. The host dashboard records the actual word used for
@@ -280,14 +295,12 @@ each word attempt, plus Sudoku clears, mistakes, and completion time.
 
 The dashboard includes:
 
-- Overall player progress and collected Pass Words.
+- Overall pass progress (out of five words), collected Pass Words, and booth clears.
 - Checkpoint results and leaderboards.
 - Latest answers, Zip completions, and Sudoku grid clears.
 - Pass-ready status.
 - Auto-refresh and a manual refresh button.
-
-A dedicated completion-time leaderboard is a future module. Attempt start/finish times are
-already stored in the server data for that future work.
+- A storage badge showing `SUPABASE`, `SAVE ERROR`, or `NO STORAGE`.
 
 ## QR and manual code formats
 
@@ -320,83 +333,64 @@ PASSHUNT:PASS:PH-XXXXXX:W1-word.W2-word...
 
 ## Data and reset
 
-In production, all data lives in MySQL:
+Supabase stores player accounts in `auth.users` (managed by Supabase Auth) and application
+data in two tables:
 
-- `users` — manual and Google accounts, scrypt password hashes, profile data, Pass phrases.
-- `sessions` — SHA-256 hashed session tokens and expiry times.
-- `app_state` — event state document containing players, booths, attempts, and guesses.
+- `profiles` — player ID, display name, email, provider, avatar, Pass phrase, timestamps.
+- `app_state` — event players, booths, attempts, guesses, and codes as one JSONB document.
 
-`.env` holds the database credentials, host credentials, and Google client ID. It is
-gitignored and never served by the static handler.
+On first start, if `app_state` is empty and `data/passhunt.json` exists, the server imports
+that JSON once. After that, Supabase is the source of truth.
 
-For local development with no `DB_*` values, the server falls back to
-`data/passhunt.json` for event state and keeps development accounts/sessions in memory. Do
-not use that fallback in production.
+To start a fresh event:
 
-To start a fresh event, empty the three tables (or drop and recreate them). To reset only
-the host password or Google login, edit `.env`.
-
-The old JSON file can be kept as a backup. It is imported into `app_state` automatically
-only when that table is empty. After migrating, remove the obsolete
-`data/host-password.txt` and `data/google-client-id.txt` files if they exist; credentials and
-the Google client ID now live in `.env`.
-
-## Database schema
-
-The server uses three MySQL tables. `db/schema.sql` contains the same schema for phpMyAdmin.
-
-### `users`
-
-One row per manual or Google account:
+1. Archive or remove `data/passhunt.json` first. Otherwise it is imported again when
+   `app_state` is empty.
+2. In the Supabase SQL Editor:
 
 ```sql
-id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY
-player_id       VARCHAR(40) UNIQUE       -- P-… or G-… used by event records
-name            VARCHAR(64)
-email           VARCHAR(190)
-email_normalized VARCHAR(190)
-password_hash   VARCHAR(255) NULL        -- scrypt hash for manual accounts
-google_sub      VARCHAR(64) NULL UNIQUE  -- Google subject for Google accounts
-picture         MEDIUMTEXT NULL          -- cropped data URL or Google image URL
-google_picture  MEDIUMTEXT NULL
-provider        VARCHAR(16)              -- manual / google
-pass_phrase     LONGTEXT NULL            -- JSON array of five words
-created_at      VARCHAR(24)
-last_login      VARCHAR(24)
+truncate table public.app_state;
+truncate table public.profiles cascade;
 ```
 
-Unique constraints:
+3. Delete the player accounts under **Authentication → Users** if you want a clean account
+   list.
+4. Register the new booths from the host dashboard.
+
+Deleting a Supabase Auth user cascades to their `profiles` row. Event attempts are stored
+inside `app_state`; removing a profile does not remove those attempts automatically.
+
+There is no automatic MySQL-to-Supabase account migration. Old MySQL `users` and `sessions`
+rows are not imported. The old event data can still be imported once from
+`data/passhunt.json`; players will create new Supabase accounts.
+
+## Supabase schema
+
+`db/supabase.sql` contains the full schema. The important fields are:
+
+### `profiles`
 
 ```sql
-UNIQUE (player_id)
-UNIQUE (google_sub)
-UNIQUE (provider, email_normalized)
-```
-
-### `sessions`
-
-One row per login session:
-
-```sql
-token_hash  CHAR(64) PRIMARY KEY          -- SHA-256 of the HttpOnly cookie token
-user_id     BIGINT UNSIGNED NOT NULL      -- FK -> users.id, ON DELETE CASCADE
-created_at  VARCHAR(24)
-expires_at  VARCHAR(24)
-INDEX (user_id)
-INDEX (expires_at)
+id              uuid primary key references auth.users(id) on delete cascade
+player_id       text unique              -- P-<uuid>, used by event records
+name            text
+email           text
+provider        text                     -- manual / google
+picture         text                     -- data URL or Google avatar URL
+pass_phrase     jsonb                    -- five words
+created_at      timestamptz
+last_login      timestamptz
 ```
 
 ### `app_state`
 
-One event-state document:
-
 ```sql
-id          TINYINT UNSIGNED PRIMARY KEY  -- always 1
-state       LONGTEXT NOT NULL             -- JSON document
-updated_at  VARCHAR(24)
+id          smallint primary key default 1 check (id = 1)
+state       jsonb not null default '{}'::jsonb
+updated_at  timestamptz
 ```
 
-The `state` JSON has this shape:
+The `state` document has this shape:
 
 ```json
 {
@@ -422,61 +416,56 @@ The `state` JSON has this shape:
 }
 ```
 
-Accounts and sessions are normalized; event data is kept as a JSON document so the
-existing host dashboard and migration behavior stay compatible. If you later need SQL
-reporting per attempt or per guess, the event document can be normalized into dedicated
-tables without changing the browser API.
+There is deliberately no separate `leaderboard` table; the host dashboard derives rankings
+from attempts. If you want per-attempt SQL reports later, the JSON document can be normalized
+into `attempts` and `guesses` tables without changing the browser API.
 
-Useful inspection queries:
+Useful queries:
 
 ```sql
-SELECT id, player_id, name, email, provider, last_login FROM users;
-SELECT user_id, created_at, expires_at FROM sessions;
-SELECT state FROM app_state WHERE id = 1;
+select id, player_id, name, email, provider, last_login from public.profiles;
+select id, jsonb_array_length(state->'attempts') as attempts,
+       pg_size_pretty(length(state::text)::bigint) as size,
+       updated_at
+from public.app_state;
 ```
 
 ## Security notes
 
-- Manual passwords are hashed with scrypt and a unique 16-byte salt.
-- Player sessions use random 256-bit tokens; only SHA-256 token hashes are stored in MySQL.
-- Player cookies are HttpOnly, SameSite=Lax, and Secure on HTTPS; host cookies use the same
-  policy. State-changing API requests also check their `Origin`.
-- Login and registration failures are rate-limited, and login responses are generic.
-- Player event writes use the authenticated account identity; client-supplied player IDs
-  are ignored.
-- Google access tokens are verified by the server with Google tokeninfo/userinfo before an
-  account is created. The audience must match `GOOGLE_CLIENT_ID`.
-- All SQL uses parameterized queries, and profile photo uploads are type/size validated.
-- Responses include CSP, frame, referrer, permissions, and MIME-sniffing protections.
-- `.env` is gitignored and is not in the Node static allowlist.
-
-Not included yet: email verification for manual accounts, password reset, 2FA, and account
-linking between a manual account and a Google account with the same email. Add those before
-treating this as a high-risk public identity system.
+- `SUPABASE_SERVICE_ROLE_KEY` stays on the server. It is never included in `/api/config`,
+  HTML, or browser JavaScript.
+- The browser receives only `SUPABASE_URL` and the anon key. RLS is enabled with no public
+  policies, so the anon key cannot read `profiles` or `app_state` directly.
+- The server verifies each player request’s Supabase access token with Supabase Auth before
+  touching event data. Tokens are sent in the `Authorization: Bearer` header, not cookies.
+- Player identity comes from the verified Supabase user, not from a client-supplied player
+  ID.
+- Host login remains a separate env-password session. Host cookies are HttpOnly,
+  `SameSite=Lax`, and Secure on HTTPS. Host login is rate-limited.
+- State-changing API requests also check their `Origin` and `Sec-Fetch-Site`.
+- Security headers include CSP, HSTS, frame protection, referrer policy, permissions policy,
+  and MIME sniffing protection.
+- Profile photos are validated as small JPEG/PNG/WebP data URLs before being stored.
+- The event game is client-played: the server records the result the browser reports. A
+  determined player can forge a win or a pass QR. For a high-stakes event, add server-side
+  challenge validation or signed pass tokens.
+- Supabase free projects can pause after inactivity. Open the dashboard or upgrade before
+  the event so the project is awake.
 
 ## Features
 
-- Responsive home, scanner, stage, true-pass, and host dashboard screens.
-- Endless Wordle with random answers, duplicate-letter scoring, and green/yellow/grey/white
-  feedback.
+- Wordle with colour feedback, an unlimited guess count, and a fresh random answer per run.
 - Word Zip with 5–7 checkpoint letters, random words, full-grid path tracing, and progressive
   hints.
-- 3×3 Sudoku with a fresh easy 9×9 grid, unique solution, wrong-placement feedback, and an
+- 9×9 Sudoku with a fresh easy grid, unique solution, wrong-placement feedback, and an
   on-screen number pad.
 - Per-player five-word Pass sentences and a final order-insensitive sentence check.
-- Google sign-in with a draggable switch, plus manual email/password registration and login.
-- Server-side accounts with scrypt password hashes, hashed sessions, rate limits, and
-  HttpOnly/SameSite cookies.
-- Read-only player profile with name, email, and a crop/zoom/rotate avatar editor saved to
-  the account.
-- Player accounts, shared MySQL event data, and host analytics.
+- Google sign-in through Supabase OAuth, plus manual email/password registration and login.
+- Supabase PostgreSQL profiles, Pass phrases, avatars, event data, and host analytics.
+- Read-only player profile with name, email, and a crop/zoom/rotate avatar editor.
 - Monochrome light and dark themes.
 - Looping soundtrack from the project MP3, with a persisted sound toggle.
 - Camera scanning, image-upload decoding, manual check-in, and graceful camera errors.
-- Server-persisted account profiles and Pass phrase, plus local theme, sound, and
-  appearance preferences.
-- Native accessible dialogs, live status messages, keyboard support, and reduced-motion
-  handling.
 - Print styles for the true pass.
 
 ## Music
@@ -497,23 +486,26 @@ use it for your event, or replace it with a licensed track.
 .
 ├── index.html               Player app screens, dialogs, and icon sprite
 ├── host.html                Host login and dashboard
-├── server.js                Static server, API, player/host auth, MySQL persistence
+├── server.js                Static server, API, host auth, Supabase persistence
 ├── package.json
 ├── package-lock.json
 ├── .env.example             Environment template (copy to .env)
 ├── db/
-│   └── schema.sql           MySQL schema for phpMyAdmin import
+│   └── supabase.sql         Supabase tables, RLS, and indexes
+├── scripts/
+│   └── check-db.js          Safe Supabase connection and row-count diagnostic
 ├── lib/
-│   ├── auth.js              scrypt hashing, sessions, Google verification
-│   └── database.js          MySQL and development storage backends
+│   ├── database.js          Supabase profiles + app_state adapter
+│   ├── env.js               .env loader shared by the server and diagnostics
+│   └── validation.js        Name/email validation helpers
 ├── css/
 │   ├── styles.css           Player app tokens, layout, components, themes, print
 │   └── host.css             Host dashboard layout and tables
 ├── js/
 │   ├── main.js              Player app orchestration
 │   ├── host.js              Host login, dashboard, QR studio
-│   ├── api.js               Player event queue
-│   ├── google-auth.js       Google Identity Services sign-in
+│   ├── api.js               Bearer-authenticated event queue
+│   ├── supabase-client.js   Browser Supabase Auth client
 │   ├── avatar-crop.js       Local profile photo crop/zoom/rotate editor
 │   ├── profile.js           Local player cache, pass phrase, and account hydration
 │   ├── passphrase.js        Five-word sentence generation and validation
@@ -521,8 +513,8 @@ use it for your event, or replace it with a licensed track.
 │   ├── zip-words.js         Curated Zip words, categories, and accepted sets
 │   ├── stage.js             Wordle stage controller
 │   ├── zip.js               Word Zip puzzle generation and path game
-│   ├── sudoku-core.js       3×3 Sudoku generation and uniqueness solver
-│   ├── sudoku.js            3×3 Sudoku board controller and input
+│   ├── sudoku-core.js       Sudoku generation and uniqueness solver
+│   ├── sudoku.js            Sudoku board controller and input
 │   ├── game.js              Pure game state and guess evaluation
 │   ├── ui.js                Board, keyboard, tile animations, toast
 │   ├── qr.js                QR payload parsing, links, serials, PNG generation
@@ -531,42 +523,20 @@ use it for your event, or replace it with a licensed track.
 │   ├── loader.js            Branded loading screen and readiness timing
 │   ├── music.js             Looping soundtrack player
 │   ├── words.js             Valid guesses, common answers, random answers
-│   └── vendor/              jsQR and qrcode-generator plus licenses
+│   └── vendor/              Supabase JS, jsQR, qrcode-generator, and licenses
 ├── assets/
 │   ├── fonts/               Bundled Clear Sans weights and license
 │   ├── music/               Additional event soundtracks
-│   ├── Megalovania.mp3      Default looping soundtrack
-│   ├── favicon.svg
-│   └── word-list-LICENSE
-├── data/                    Development JSON state and optional first-run MySQL seed
-└── README.md
+│   └── *.mp3                Bundled soundtrack files
+└── data/
+    └── passhunt.json        Optional first-run event seed
 ```
 
 ## Notes
 
-- The server is intended for a trusted event network. Use HTTPS, a strong host password, and
-  network access controls before exposing it publicly.
-- MySQL contains account emails, scrypt password hashes, session hashes, profile photos,
-  player names, attempts, guesses, Pass Words, and challenge results. Protect the database
-  and `.env`; restrict remote MySQL access.
-- Use HTTPS for account login. Player cookies are HttpOnly, SameSite=Lax, and Secure when
-  HTTPS is detected or `NODE_ENV=production`.
-- Booth QRs and manual codes no longer contain a fixed challenge word for new booths. The
-  player app generates the Wordle/Zip word and Sudoku grid on each run; the server records
-  the word used for word games. Legacy fixed QR codes still contain their word.
-- Pass phrases and server-recorded clears are restored from the account at login. Sentence
-  verification remains a local UI state. The pass QR is generated from the restored words.
-- If the API server is unreachable, account login and score recording are unavailable.
-- The soundtrack file is supplied separately from the code. You are responsible for making
-  sure you have the rights to use it.
-- The guess list comes from [tabatkins/wordle-list](https://github.com/tabatkins/wordle-list)
-  under the MIT License in `assets/word-list-LICENSE`.
-- The hamster wheel loading animation is from
-  [Uiverse.io by Nawsome](https://uiverse.io/Nawsome/wet-mayfly-23) under the MIT License.
-- Clear Sans is bundled under the Apache 2.0 License in `assets/fonts/LICENSE`.
-- QR decoding uses [jsQR](https://github.com/cozmo/jsQR) under the Apache 2.0 License in
-  `js/vendor/LICENSE-jsQR`.
-- QR generation uses [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator)
-  under the MIT License in `js/vendor/LICENSE-qrcode-generator`.
-- Camera frames are processed on the device and are never uploaded. Guesses and progress are
-  sent to the local host server; there are no third-party requests.
+- The custom domain must be handled by Passenger/Node, not served as static files. If `/js/`
+  returns Apache 404 or `/` shows a directory listing, the app is not running.
+- Quick tunnels get a new origin each time they restart. Update the Supabase **Site URL** and
+  **Redirect URLs** when the origin changes.
+- The old MySQL tables, `lib/auth.js`, `js/google-auth.js`, and `db/schema.sql` are no longer
+  used.

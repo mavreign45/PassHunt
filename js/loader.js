@@ -77,11 +77,11 @@ export class LoadingScreen {
     if (next >= 90) {
       this.status.textContent = 'ALMOST READY';
     } else if (next >= 62) {
-      this.status.textContent = 'TUNING THE STAGE';
+      this.status.textContent = 'FINDING FOR CHEESE';
     } else if (next >= 28) {
-      this.status.textContent = 'LOADING THE WORD LISTS';
+      this.status.textContent = 'FINISHING ASSIGNMENTS';
     } else {
-      this.status.textContent = 'PREPARING THE WORLD STAGE';
+      this.status.textContent = 'SLEEPING THROUGH CLASS';
     }
   }
 

@@ -73,6 +73,7 @@
         PASS HUNT <span class="host-wordmark__tag">/ HOST</span>
       </a>
       <div class="host-bar__actions">
+        <span class="host-storage" id="host-storage" hidden></span>
         <span class="host-live" id="host-live" hidden>
           <span class="live-dot"></span>
           <span id="host-updated">Live</span>
@@ -138,6 +139,7 @@
             The host username and password are read from <code>.env</code> on the server
             using <code>HOST_USER</code> and <code>HOST_PASSWORD</code>.
           </p>
+          <p class="host-login__hint host-login__storage" id="host-login-storage" hidden></p>
         </div>
       </section>
 
@@ -243,7 +245,7 @@
                 </label>
                 <label class="game-option">
                   <input type="radio" name="game" value="sudoku" />
-                  <span>Sudoku 3×3</span>
+                  <span>Sudoku 9×9</span>
                 </label>
               </fieldset>
               <p class="game-hint" id="game-hint">

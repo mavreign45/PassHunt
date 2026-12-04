@@ -3863,6 +3863,22 @@ html[data-font-color='custom'] .vinyl__label {
   margin: 0 auto;
 }
 
+.auth__google-retry {
+  width: 100%;
+  max-width: 320px;
+  min-height: 44px;
+  margin-top: 2px;
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text-strong);
+  text-decoration: none;
+}
+
+.auth__google-retry:hover:not(:disabled) {
+  border-color: var(--fg);
+  background: var(--surface-2);
+}
+
 .auth-form {
   display: grid;
   gap: 10px;
