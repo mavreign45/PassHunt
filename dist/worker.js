@@ -933,6 +933,7 @@ var MUSIC_FILES = [
   "IBetMyLife.mp3",
   "LoveMeHarder.mp3",
   "Megalovania.mp3",
+  "Starboy.mp3",
   "Style.mp3",
   "SuperMario.mp3"
 ];
@@ -945,6 +946,7 @@ var MUSIC_TITLES = Object.freeze({
   "ibetmylife.mp3": "I Bet My Life",
   "lovemeharder.mp3": "Love Me Harder",
   "megalovania.mp3": "Megalovania",
+  "starboy.mp3": "Starboy",
   "style.mp3": "Style",
   "supermario.mp3": "Super Mario Bros. Theme"
 });

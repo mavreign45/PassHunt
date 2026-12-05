@@ -61,6 +61,7 @@ export class ClownfishScene {
     this.coins = [];
     this.sparks = [];
     this.fx = [];
+    this.winRun = null;
     this.chest = { open: 0, target: 0 };
     this.anim = null;
     this.animT = 0;
@@ -177,6 +178,20 @@ export class ClownfishScene {
     this.fx = [];
     this.fishState.spinT = 0;
     this.fishState.dropTime = 0;
+    this.winRun = null;
+  }
+
+  swimToTreasure() {
+    if (!this.running || !this.chestW) {
+      this.chest.target = 1;
+      this.chest.open = 1;
+      this.spawnCoins(30);
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve) => {
+      this.winRun = { phase: 'swim', t: 0, resolve };
+    });
   }
 
   setDepth(ratio, { instant = false } = {}) {
@@ -215,8 +230,6 @@ export class ClownfishScene {
       this.emit(20);
       this.spawnFx('star', 14);
       this.spawnFx('heart', 8);
-      this.chest.target = 1;
-      this.spawnCoins(30);
     }
 
     if (!this.running) {
@@ -300,7 +313,10 @@ export class ClownfishScene {
     const { width, height } = this;
 
     this.depth += (this.targetDepth - this.depth) * (1 - Math.exp(-dt * 2.4));
-    state.targetY = 0.2 + this.depth * 0.6;
+    if (!this.winRun) {
+      state.targetY = 0.2 + this.depth * 0.6;
+    }
+
     state.prevY = state.y;
     state.y += (state.targetY - state.y) * (1 - Math.exp(-dt * 2.2));
     const verticalSpeed = dt > 0 ? (state.y - state.prevY) / dt : 0;
@@ -316,7 +332,9 @@ export class ClownfishScene {
     const dx = state.targetX - state.x;
     state.moving = false;
 
-    if (state.pause > 0) {
+    if (this.winRun) {
+      this.updateWinRun(dt);
+    } else if (state.pause > 0) {
       state.pause -= dt;
     } else if (Math.abs(dx) > 0.008) {
       const speed = (0.1 + state.boost * 0.28) * (sad ? 0.35 : 1);
@@ -483,6 +501,43 @@ export class ClownfishScene {
     }
 
     this.fx.length = count;
+  }
+
+  updateWinRun(dt) {
+    const run = this.winRun;
+    const state = this.fishState;
+    const chestX = this.chestX / this.width;
+    const chestY = (this.chestBottom - this.chestW * 0.6) / this.height;
+    run.t += dt;
+    state.targetY = chestY;
+
+    if (run.phase === 'swim') {
+      const dx = chestX - state.x;
+      state.x += Math.sign(dx) * Math.min(Math.abs(dx), 0.4 * dt);
+      state.dir = Math.sign(dx) || state.dir;
+      state.moving = Math.abs(dx) > 0.01;
+      const arrived = Math.abs(dx) < 0.03 && Math.abs(chestY - state.y) < 0.04;
+
+      if (arrived || run.t > 4) {
+        run.phase = 'open';
+        run.t = 0;
+        state.moving = false;
+        state.hop = 0.5;
+        state.chompT = 0.8;
+        this.chest.target = 1;
+        this.spawnCoins(30);
+        this.emit(10);
+      }
+    } else {
+      state.moving = false;
+      state.targetX = state.x;
+
+      if (run.t > 1.6) {
+        const { resolve } = run;
+        this.winRun = null;
+        resolve();
+      }
+    }
   }
 
   chooseAnim(sad) {

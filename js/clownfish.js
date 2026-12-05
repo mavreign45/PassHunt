@@ -282,7 +282,7 @@ export class ClownfishGame {
     this.scene?.react('win');
 
     const runId = this.runId;
-    window.setTimeout(() => {
+    const complete = () => {
       if (this.runId !== runId) {
         return;
       }
@@ -294,7 +294,10 @@ export class ClownfishGame {
         answer: 'CLOWNFISH',
         points: this.points,
       });
-    }, WIN_DELAY_MS);
+    };
+
+    const treasure = this.scene ? this.scene.swimToTreasure() : Promise.resolve();
+    treasure.then(() => window.setTimeout(complete, WIN_DELAY_MS));
   }
 
   startTimer() {
