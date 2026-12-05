@@ -1,6 +1,7 @@
 import { VALID_GUESSES } from './words.js';
 
 const BOOTH_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,15}$/;
+const BOOTH_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
 const WORD_PATTERN = /^[A-Z]{5}$/;
 const CANONICAL_PATTERN =
   /^PASSHUNT(?::v1)?:([A-Za-z0-9_-]{1,16}):([A-Za-z]{5})(?::([\s\S]+))?$/i;
@@ -12,11 +13,20 @@ const RANDOM_ZIP_CANONICAL =
   /^PASSHUNT:RANDOM:([A-Za-z0-9_-]{1,16}):ZIP:([5-7])(?::([\s\S]+))?$/i;
 const RANDOM_SUDOKU_CANONICAL =
   /^PASSHUNT:RANDOM:([A-Za-z0-9_-]{1,16}):SUDOKU(?::([\s\S]+))?$/i;
+const RANDOM_CLOWNFISH_CANONICAL =
+  /^PASSHUNT:RANDOM:([A-Za-z0-9_-]{1,16}):CLOWNFISH(?::([\s\S]+))?$/i;
+const RANDOM_LINGO_CANONICAL =
+  /^PASSHUNT:RANDOM:([A-Za-z0-9_-]{1,16}):LINGO(?::([\s\S]+))?$/i;
+const RANDOM_CROSSWORD_CANONICAL =
+  /^PASSHUNT:RANDOM:([A-Za-z0-9_-]{1,16}):CROSSWORD(?::([\s\S]+))?$/i;
 const MANUAL_PATTERN = /^([A-Za-z0-9_-]{1,16})-([A-Za-z]{5})$/;
 const ZIP_MANUAL_PATTERN = /^([A-Za-z0-9_-]{1,16})-Z-([A-Za-z]{5})$/i;
 const RANDOM_WORDLE_MANUAL = /^([A-Za-z0-9_-]{1,16})-W$/i;
 const RANDOM_ZIP_MANUAL = /^([A-Za-z0-9_-]{1,16})-Z([5-7])$/i;
 const RANDOM_SUDOKU_MANUAL = /^([A-Za-z0-9_-]{1,16})-S$/i;
+const RANDOM_CLOWNFISH_MANUAL = /^([A-Za-z0-9_-]{1,16})-C$/i;
+const RANDOM_LINGO_MANUAL = /^([A-Za-z0-9_-]{1,16})-L$/i;
+const RANDOM_CROSSWORD_MANUAL = /^([A-Za-z0-9_-]{1,16})-X$/i;
 const TITLE_LIMIT = 48;
 
 let qrLibraryPromise = null;
@@ -29,6 +39,16 @@ export function normalizeBooth(value) {
     .slice(0, 16);
 
   return BOOTH_PATTERN.test(booth) ? booth : null;
+}
+
+export function normalizeBoothCode(value) {
+  const code = String(value ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+
+  return BOOTH_CODE_PATTERN.test(code) ? code : null;
 }
 
 export function isFiveLetterWord(value) {
@@ -57,7 +77,12 @@ export function createStage(stage) {
     throw new Error('A booth needs an ID.');
   }
 
-  if (game === 'sudoku') {
+  if (
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+  ) {
     return {
       id: booth,
       booth,
@@ -106,7 +131,19 @@ export function createManualCode(stage) {
       return `${safe.booth}-Z${safe.letters}`;
     }
 
-    return safe.game === 'sudoku' ? `${safe.booth}-S` : `${safe.booth}-W`;
+    if (safe.game === 'sudoku') {
+      return `${safe.booth}-S`;
+    }
+
+    if (safe.game === 'clownfish') {
+      return `${safe.booth}-C`;
+    }
+
+    if (safe.game === 'lingo') {
+      return `${safe.booth}-L`;
+    }
+
+    return safe.game === 'crossword' ? `${safe.booth}-X` : `${safe.booth}-W`;
   }
 
   return `${safe.booth}-${safe.game === 'zip' ? 'Z-' : ''}${safe.word}`;
@@ -121,8 +158,20 @@ export function createStagePayload(stage) {
       return `PASSHUNT:RANDOM:${safe.booth}:ZIP:${safe.letters}:${title}`;
     }
 
-    return safe.game === 'sudoku'
-      ? `PASSHUNT:RANDOM:${safe.booth}:SUDOKU:${title}`
+    if (safe.game === 'sudoku') {
+      return `PASSHUNT:RANDOM:${safe.booth}:SUDOKU:${title}`;
+    }
+
+    if (safe.game === 'clownfish') {
+      return `PASSHUNT:RANDOM:${safe.booth}:CLOWNFISH:${title}`;
+    }
+
+    if (safe.game === 'lingo') {
+      return `PASSHUNT:RANDOM:${safe.booth}:LINGO:${title}`;
+    }
+
+    return safe.game === 'crossword'
+      ? `PASSHUNT:RANDOM:${safe.booth}:CROSSWORD:${title}`
       : `PASSHUNT:RANDOM:${safe.booth}:WORDLE:${title}`;
   }
 
@@ -188,6 +237,33 @@ export function parseStageInput(raw) {
     );
   }
 
+  const randomClownfishCanonical = RANDOM_CLOWNFISH_CANONICAL.exec(value);
+  if (randomClownfishCanonical) {
+    return buildRandomStage(
+      randomClownfishCanonical[1],
+      safeDecode(randomClownfishCanonical[2]),
+      'clownfish',
+    );
+  }
+
+  const randomLingoCanonical = RANDOM_LINGO_CANONICAL.exec(value);
+  if (randomLingoCanonical) {
+    return buildRandomStage(
+      randomLingoCanonical[1],
+      safeDecode(randomLingoCanonical[2]),
+      'lingo',
+    );
+  }
+
+  const randomCrosswordCanonical = RANDOM_CROSSWORD_CANONICAL.exec(value);
+  if (randomCrosswordCanonical) {
+    return buildRandomStage(
+      randomCrosswordCanonical[1],
+      safeDecode(randomCrosswordCanonical[2]),
+      'crossword',
+    );
+  }
+
   const randomWordleCanonical = RANDOM_WORDLE_CANONICAL.exec(value);
   if (randomWordleCanonical) {
     return buildRandomStage(
@@ -220,6 +296,21 @@ export function parseStageInput(raw) {
   const randomSudokuManual = RANDOM_SUDOKU_MANUAL.exec(value);
   if (randomSudokuManual) {
     return buildRandomStage(randomSudokuManual[1], '', 'sudoku');
+  }
+
+  const randomClownfishManual = RANDOM_CLOWNFISH_MANUAL.exec(value);
+  if (randomClownfishManual) {
+    return buildRandomStage(randomClownfishManual[1], '', 'clownfish');
+  }
+
+  const randomLingoManual = RANDOM_LINGO_MANUAL.exec(value);
+  if (randomLingoManual) {
+    return buildRandomStage(randomLingoManual[1], '', 'lingo');
+  }
+
+  const randomCrosswordManual = RANDOM_CROSSWORD_MANUAL.exec(value);
+  if (randomCrosswordManual) {
+    return buildRandomStage(randomCrosswordManual[1], '', 'crossword');
   }
 
   const zipManual = ZIP_MANUAL_PATTERN.exec(value);
@@ -328,9 +419,22 @@ export async function makeQrDataUrl(text, { cellSize = 8, margin = 4 } = {}) {
 function buildStage(boothValue, wordValue, titleValue, gameValue = 'wordle') {
   const booth = normalizeBooth(boothValue);
   const word = String(wordValue ?? '').toUpperCase();
-  const game = String(gameValue ?? '').toLowerCase() === 'zip' ? 'zip' : 'wordle';
+  const game = normalizeStageGame(gameValue);
 
-  if (!booth || !isFiveLetterWord(word)) {
+  if (!booth) {
+    return null;
+  }
+
+  if (
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+  ) {
+    return buildRandomStage(boothValue, titleValue, game);
+  }
+
+  if (!isFiveLetterWord(word)) {
     return null;
   }
 
@@ -369,7 +473,13 @@ function buildRandomStage(boothValue, titleValue, gameValue, lettersValue) {
 
 function normalizeStageGame(value) {
   const game = String(value ?? '').toLowerCase();
-  return game === 'zip' || game === 'sudoku' ? game : 'wordle';
+  return game === 'zip' ||
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+    ? game
+    : 'wordle';
 }
 
 function normalizeLetters(value) {

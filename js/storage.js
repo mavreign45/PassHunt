@@ -2,7 +2,7 @@ const PROGRESS_KEY = 'passhunt.progress.v1';
 const THEME_KEY = 'passhunt.theme';
 const SOUND_KEY = 'passhunt.sound';
 const APPEARANCE_KEY = 'passhunt.appearance.v1';
-const MUSIC_TRACK_KEY = 'passhunt.musicTrack.v1';
+const MUSIC_LOOP_KEY = 'passhunt.musicLoop.v1';
 const FONT_FAMILIES = new Set(['default', 'serif', 'mono', 'rounded', 'condensed']);
 const DEFAULT_APPEARANCE = Object.freeze({
   color: '',
@@ -15,19 +15,26 @@ export function loadProgress() {
   try {
     const raw = window.localStorage.getItem(PROGRESS_KEY);
     if (!raw) {
-      return { stages: {}, verified: false };
+      return { stages: {}, verified: false, verifiedAt: null };
     }
 
     const parsed = JSON.parse(raw);
     const stages = parsed?.stages;
 
     if (!stages || typeof stages !== 'object' || Array.isArray(stages)) {
-      return { stages: {}, verified: false };
+      return { stages: {}, verified: false, verifiedAt: null };
     }
 
-    return { stages, verified: Boolean(parsed.verified) };
+    return {
+      stages,
+      verified: Boolean(parsed.verified),
+      verifiedAt:
+        typeof parsed.verifiedAt === 'string' && !Number.isNaN(Date.parse(parsed.verifiedAt))
+          ? parsed.verifiedAt
+          : null,
+    };
   } catch {
-    return { stages: {}, verified: false };
+    return { stages: {}, verified: false, verifiedAt: null };
   }
 }
 
@@ -122,19 +129,19 @@ export function saveAppearance(appearance) {
   }
 }
 
-export function loadMusicTrack() {
+export function loadMusicLoop() {
   try {
-    const value = window.localStorage.getItem(MUSIC_TRACK_KEY);
-    return typeof value === 'string' && value.length > 0 && value.length <= 200 ? value : null;
+    const value = window.localStorage.getItem(MUSIC_LOOP_KEY);
+    return value === null ? true : value === 'on';
   } catch {
-    return null;
+    return true;
   }
 }
 
-export function saveMusicTrack(trackId) {
+export function saveMusicLoop(enabled) {
   try {
-    window.localStorage.setItem(MUSIC_TRACK_KEY, String(trackId ?? '').slice(0, 200));
+    window.localStorage.setItem(MUSIC_LOOP_KEY, enabled ? 'on' : 'off');
   } catch {
-    // The track still applies for this visit.
+    // The loop setting still applies for this visit.
   }
 }

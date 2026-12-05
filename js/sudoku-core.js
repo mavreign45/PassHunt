@@ -71,6 +71,74 @@ export function createSudokuPuzzle({ clues = SUDOKU_CLUES, random = Math.random 
   };
 }
 
+export function isValidBoard(board) {
+  if (!Array.isArray(board) || board.length !== SUDOKU_SIZE) {
+    return false;
+  }
+
+  const expected = '123456789';
+
+  for (let row = 0; row < SUDOKU_SIZE; row += 1) {
+    if (!Array.isArray(board[row]) || board[row].length !== SUDOKU_SIZE) {
+      return false;
+    }
+
+    if ([...board[row]].sort().join('') !== expected) {
+      return false;
+    }
+  }
+
+  for (let column = 0; column < SUDOKU_SIZE; column += 1) {
+    const values = [];
+
+    for (let row = 0; row < SUDOKU_SIZE; row += 1) {
+      values.push(board[row][column]);
+    }
+
+    if (values.sort().join('') !== expected) {
+      return false;
+    }
+  }
+
+  for (let boxRow = 0; boxRow < SUDOKU_SIZE; boxRow += SUDOKU_BOX_ROWS) {
+    for (let boxColumn = 0; boxColumn < SUDOKU_SIZE; boxColumn += SUDOKU_BOX_COLS) {
+      const values = [];
+
+      for (let row = 0; row < SUDOKU_BOX_ROWS; row += 1) {
+        for (let column = 0; column < SUDOKU_BOX_COLS; column += 1) {
+          values.push(board[boxRow + row][boxColumn + column]);
+        }
+      }
+
+      if (values.sort().join('') !== expected) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+export function isValidSolution(puzzle, solution) {
+  if (!isValidBoard(solution) || !Array.isArray(puzzle) || puzzle.length !== SUDOKU_SIZE) {
+    return false;
+  }
+
+  for (let row = 0; row < SUDOKU_SIZE; row += 1) {
+    if (!Array.isArray(puzzle[row]) || puzzle[row].length !== SUDOKU_SIZE) {
+      return false;
+    }
+
+    for (let column = 0; column < SUDOKU_SIZE; column += 1) {
+      if (puzzle[row][column] && puzzle[row][column] !== solution[row][column]) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
 export function countSolutions(board, limit = 2) {
   const working = board.map((row) => row.slice());
   let count = 0;

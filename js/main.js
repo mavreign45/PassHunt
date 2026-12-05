@@ -4,12 +4,18 @@ import {
   recordStageFinish,
   recordStageGuess,
   recordStageStart,
+  resetPlayerProgress,
+  resolveBoothCode,
   savePassPhrase,
   setUnauthorizedHandler,
   updateProfilePhoto,
 } from './api.js';
 import { AvatarCropper } from './avatar-crop.js';
-import { pickRandomWordle, pickZipChallenge } from './challenges.js';
+import {
+  pickCrosswordPuzzle,
+  pickRandomWordle,
+  pickZipChallenge,
+} from './challenges.js';
 import { GAME_STATUS } from './game.js';
 import {
   getSession,
@@ -21,7 +27,12 @@ import {
 } from './supabase-client.js';
 import { LoadingScreen } from './loader.js';
 import { BUILT_IN_TRACK, Soundtrack } from './music.js';
-import { sentenceMatches } from './passphrase.js';
+import { normalizePassPhrase, sentenceMatches } from './passphrase.js';
+import {
+  certificateFileName,
+  downloadCertificate,
+  drawCertificate,
+} from './certificate.js';
 import {
   clearPlayer,
   createPlayerFromAccount,
@@ -41,16 +52,19 @@ import { QrScanner } from './scanner.js';
 import { StageGame } from './stage.js';
 import { SudokuGame } from './sudoku.js';
 import { ZipGame } from './zip.js';
+import { ClownfishGame } from './clownfish.js';
+import { LingoGame } from './lingo.js';
+import { CrosswordGame } from './crossword.js';
 import {
   clearProgress,
   loadAppearance,
-  loadMusicTrack,
+  loadMusicLoop,
   loadProgress,
   loadSound,
   loadTheme,
   normalizeAppearance,
   saveAppearance,
-  saveMusicTrack,
+  saveMusicLoop,
   saveProgress,
   saveSound,
   saveTheme,
@@ -59,6 +73,7 @@ import {
 class PassHuntApp {
   constructor() {
     this.currentScreen = 'home';
+    this.navToken = 0;
     this.player = loadPlayer();
     this.pendingStage = null;
     this.authIntent = 'home';
@@ -68,6 +83,7 @@ class PassHuntApp {
     this.oauthError = '';
     this.googleDrag = null;
     this.authenticated = false;
+    this.resetBusy = false;
     this.sessionReady = null;
     this.authMode = 'login';
     this.manualFormOpen = false;
@@ -81,12 +97,21 @@ class PassHuntApp {
     this.currentCode = null;
     this.resultWon = false;
     this.passToken = 0;
+    this.certificateToken = 0;
     this.appearance = loadAppearance();
     this.tracks = [];
     this.selectedTrackId = null;
     this.music = new Soundtrack(loadSound(), BUILT_IN_TRACK, {
       onStateChange: () => this.updateMusicPlayerState(),
+      onEnded: () => {
+        if (!document.hidden) {
+          this.nextTrack({ auto: true });
+        }
+      },
+      loop: loadMusicLoop(),
     });
+    this.musicQueue = [];
+    this.musicQueueIndex = 0;
     this.scanner = new QrScanner({
       video: document.querySelector('#scanner-video'),
       canvas: document.querySelector('#scanner-canvas'),
@@ -103,6 +128,15 @@ class PassHuntApp {
     this.sudokuGame = new SudokuGame({
       onFinish: (outcome) => this.handleStageFinish(outcome),
     });
+    this.clownfishGame = new ClownfishGame({
+      onFinish: (outcome) => this.handleStageFinish(outcome),
+    });
+    this.lingoGame = new LingoGame({
+      onFinish: (outcome) => this.handleStageFinish(outcome),
+    });
+    this.crosswordGame = new CrosswordGame({
+      onFinish: (outcome) => this.handleStageFinish(outcome),
+    });
     this.avatarCropper = new AvatarCropper();
 
     this.cacheElements();
@@ -115,8 +149,8 @@ class PassHuntApp {
     this.updateProfileButton();
     this.musicReady = this.loadTracks();
     this.buildId = null;
-    this.updateTimer = window.setInterval(() => this.checkForUpdates(), 45000);
-    this.checkForUpdates();
+    this.updateTimer = null;
+    this.startUpdateTimer();
     setUnauthorizedHandler(() => this.handleUnauthorized());
     this.sessionReady = this.loadAuthSession().then(() => this.resumeFromLink());
   }
@@ -152,6 +186,8 @@ class PassHuntApp {
       musicFileName: byId('music-file-name'),
       musicStatus: byId('music-status'),
       musicPreview: byId('music-preview-toggle'),
+      musicLoop: byId('music-loop'),
+      musicNext: byId('music-next'),
       homeProgress: byId('home-progress'),
       homeCodeCount: byId('home-code-count'),
       homeCodeChips: byId('home-code-chips'),
@@ -169,12 +205,20 @@ class PassHuntApp {
       keyboard: byId('keyboard'),
       zipStage: byId('zip-stage'),
       sudokuStage: byId('sudoku-stage'),
+      clownfishStage: byId('clownfish-stage'),
+      lingoStage: byId('lingo-stage'),
+      crosswordStage: byId('crossword-stage'),
       scanner: byId('scanner'),
       scannerState: byId('scanner-state'),
       scannerPlaceholderText: document.querySelector('#scanner-placeholder p'),
       scannerRetry: byId('scanner-retry'),
       qrFile: byId('qr-file'),
       helpDialog: byId('help-dialog'),
+      helpKicker: byId('help-kicker'),
+      helpTitle: byId('help-title'),
+      helpLead: byId('help-lead'),
+      helpPanels: [...document.querySelectorAll('[data-help-panel]')],
+      helpSudokuGrid: document.querySelector('[data-help-sudoku-grid]'),
       welcomeDialog: byId('welcome-dialog'),
       welcomeBooth: byId('welcome-booth'),
       welcomeStatus: byId('welcome-status'),
@@ -219,6 +263,11 @@ class PassHuntApp {
       authFormError: byId('auth-form-error'),
       authSubmit: byId('auth-submit'),
       profileLogout: byId('profile-logout'),
+      profileReset: byId('profile-reset'),
+      resetDialog: byId('reset-dialog'),
+      resetConfirm: byId('reset-confirm'),
+      resetCancel: byId('reset-cancel'),
+      resetStatus: byId('reset-status'),
       leaveDialog: byId('leave-dialog'),
       leaveConfirm: byId('leave-confirm'),
       leaveCancel: byId('leave-cancel'),
@@ -236,6 +285,10 @@ class PassHuntApp {
       passSentenceError: byId('pass-sentence-error'),
       passSentenceSubmit: byId('pass-sentence-submit'),
       passSentenceStatus: byId('pass-sentence-status'),
+      passSentenceCount: byId('pass-sentence-count'),
+      passCertificate: byId('pass-certificate'),
+      passCertificateCopy: byId('pass-certificate-copy'),
+      passCertificateCanvas: byId('pass-certificate-canvas'),
       passEmpty: byId('pass-empty'),
       passActions: byId('pass-actions'),
       passPrint: document.querySelector('[data-action="print-pass"]'),
@@ -307,6 +360,9 @@ class PassHuntApp {
       });
     }
     this.el.profileLogout.addEventListener('click', () => this.handleLogout());
+    this.el.profileReset.addEventListener('click', () => this.openResetDialog());
+    this.el.resetCancel.addEventListener('click', () => this.el.resetDialog.close());
+    this.el.resetConfirm.addEventListener('click', () => this.handleResetProgress());
     this.el.profilePhotoButton.addEventListener('click', () =>
       this.el.profilePhotoInput.click(),
     );
@@ -337,6 +393,7 @@ class PassHuntApp {
     this.el.passSentenceInput.addEventListener('input', () => {
       this.el.passSentenceError.textContent = '';
       this.el.passSentenceInput.removeAttribute('aria-invalid');
+      this.updateSentenceCount();
     });
     this.el.fontColor.addEventListener('input', () => this.applyFontColor(this.el.fontColor.value));
     this.el.fontBold.addEventListener('change', () =>
@@ -351,6 +408,8 @@ class PassHuntApp {
     this.el.musicTrackSelect.addEventListener('change', () =>
       this.selectTrack(this.el.musicTrackSelect.value),
     );
+    this.el.musicLoop.addEventListener('click', () => this.toggleMusicLoop());
+    this.el.musicNext.addEventListener('click', () => this.nextTrack());
     this.el.welcomeStart.addEventListener('click', () => this.startFromWelcome());
     this.el.welcomePass.addEventListener('click', () => {
       this.el.welcomeDialog.close();
@@ -380,9 +439,13 @@ class PassHuntApp {
     });
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) {
-        this.checkForUpdates();
+      if (document.hidden) {
+        this.pauseForBackground();
+        return;
       }
+
+      this.resumeFromBackground();
+      this.checkForUpdates();
     });
 
     window.addEventListener('resize', () => {
@@ -392,8 +455,17 @@ class PassHuntApp {
     });
 
     window.addEventListener('pagehide', () => {
+      this.pauseForBackground();
       this.scanner.stop();
       window.clearInterval(this.updateTimer);
+    });
+
+    window.addEventListener('pageshow', () => {
+      this.startUpdateTimer();
+
+      if (!document.hidden) {
+        this.resumeFromBackground();
+      }
     });
   }
 
@@ -519,10 +591,12 @@ class PassHuntApp {
     if (safe) {
       root.dataset.fontColor = 'custom';
       root.style.setProperty('--custom-text', safe);
+      root.style.setProperty('--on-custom-text', contrastInk(safe));
       root.style.setProperty('--vinyl-label-ink', contrastInk(safe));
     } else {
       delete root.dataset.fontColor;
       root.style.removeProperty('--custom-text');
+      root.style.removeProperty('--on-custom-text');
       root.style.removeProperty('--vinyl-label-ink');
     }
 
@@ -709,6 +783,49 @@ class PassHuntApp {
     this.openDialog(this.el.profileDialog);
   }
 
+  openResetDialog() {
+    if (!this.authenticated || !this.player) {
+      return;
+    }
+
+    this.el.resetStatus.textContent = '';
+    this.el.resetConfirm.disabled = false;
+    this.el.resetConfirm.textContent = 'Delete my progress';
+    this.openDialog(this.el.resetDialog);
+  }
+
+  async handleResetProgress() {
+    if (this.resetBusy || !this.authenticated || !this.player) {
+      return;
+    }
+
+    this.resetBusy = true;
+    this.el.resetConfirm.disabled = true;
+    this.el.resetConfirm.textContent = 'Resetting…';
+    this.el.resetStatus.textContent = '';
+
+    try {
+      await resetPlayerProgress();
+      this.progress = { stages: {}, verified: false, verifiedAt: null };
+      clearProgress();
+      this.player = ensurePassPhrase({ ...this.player, passPhrase: [] });
+      await savePassPhrase(this.player.passPhrase).catch(() => null);
+      this.refreshProgress();
+      this.updateProfileButton();
+      this.syncProfileDialog();
+      this.el.resetDialog.close();
+      this.el.profileDialog.close();
+      this.showToast('Progress reset. A fresh Pass sentence is ready.');
+    } catch (error) {
+      this.el.resetStatus.textContent =
+        error.message || 'Could not reset your progress. Try again.';
+    } finally {
+      this.resetBusy = false;
+      this.el.resetConfirm.disabled = false;
+      this.el.resetConfirm.textContent = 'Delete my progress';
+    }
+  }
+
   async handleProfilePhotoChange() {
     const file = this.el.profilePhotoInput.files?.[0];
     this.el.profilePhotoInput.value = '';
@@ -786,12 +903,10 @@ class PassHuntApp {
     }
 
     this.tracks = tracks;
-    const saved = loadMusicTrack();
-    const selected =
-      tracks.find((track) => track.id === saved) ||
-      tracks.find((track) => track.default) ||
-      tracks.find((track) => track.name === BUILT_IN_TRACK.name) ||
-      tracks[0];
+    this.musicQueue = shuffleTracks(tracks);
+    this.musicQueueIndex = 0;
+
+    const selected = this.musicQueue[0] || tracks[0];
 
     if (!selected) {
       return;
@@ -799,11 +914,17 @@ class PassHuntApp {
 
     this.selectedTrackId = selected.id;
     this.music.setTrack(
-      { id: selected.id, url: selected.url, name: selected.name },
+      {
+        id: selected.id,
+        url: selected.url,
+        name: selected.name,
+        title: trackTitle(selected),
+      },
       { play: false },
     );
     this.renderTrackOptions();
     this.updateMusicUI();
+    this.updateMusicControls();
     this.updateMusicPlayerState();
   }
 
@@ -817,12 +938,42 @@ class PassHuntApp {
     for (const track of this.tracks) {
       const option = document.createElement('option');
       option.value = track.id;
-      option.textContent = track.default ? `${track.name} (default)` : track.name;
+      option.textContent = trackTitle(track);
       options.append(option);
     }
 
     this.el.musicTrackSelect.replaceChildren(options);
     this.el.musicTrackSelect.value = this.selectedTrackId || '';
+  }
+
+  playTrack(track, { play = true, toast = true } = {}) {
+    if (!track) {
+      return;
+    }
+
+    this.selectedTrackId = track.id;
+    const shouldPlay =
+      Boolean(play) && document.documentElement.dataset.sound !== 'off';
+
+    this.music
+      .setTrack(
+        {
+          id: track.id,
+          url: track.url,
+          name: track.name,
+          title: trackTitle(track),
+        },
+        { play: shouldPlay },
+      )
+      .catch(() => this.updateMusicPlayerState());
+
+    this.updateMusicUI();
+    this.updateMusicControls();
+    this.updateMusicPlayerState();
+
+    if (toast) {
+      this.showToast(`Track: ${this.music.trackName}`);
+    }
   }
 
   selectTrack(trackId) {
@@ -832,16 +983,57 @@ class PassHuntApp {
       return;
     }
 
-    const shouldPlay =
-      this.music.isPlaying || document.documentElement.dataset.sound !== 'off';
-    this.selectedTrackId = track.id;
-    saveMusicTrack(track.id);
-    this.music
-      .setTrack({ id: track.id, url: track.url, name: track.name }, { play: shouldPlay })
-      .catch(() => this.updateMusicPlayerState());
-    this.updateMusicUI();
-    this.updateMusicPlayerState();
-    this.showToast(`Track: ${track.name}`);
+    const queueIndex = this.musicQueue.findIndex((candidate) => candidate.id === trackId);
+
+    if (queueIndex >= 0) {
+      this.musicQueueIndex = queueIndex;
+    }
+
+    this.playTrack(track);
+  }
+
+  nextTrack({ auto = false } = {}) {
+    if (!this.tracks.length) {
+      return;
+    }
+
+    if (this.tracks.length === 1) {
+      this.playTrack(this.tracks[0], { toast: !auto });
+      return;
+    }
+
+    this.musicQueueIndex += 1;
+
+    if (this.musicQueueIndex >= this.musicQueue.length) {
+      this.musicQueue = shuffleTracks(this.tracks);
+      this.musicQueueIndex = 0;
+    }
+
+    const track = this.musicQueue[this.musicQueueIndex];
+    this.playTrack(track, { toast: !auto });
+  }
+
+  toggleMusicLoop() {
+    const loop = this.music.setLoop(!this.music.loop);
+    saveMusicLoop(loop);
+    this.updateMusicControls();
+    this.showToast(
+      loop ? 'Looping the current track' : 'Loop off — the next track will play',
+    );
+  }
+
+  updateMusicControls() {
+    if (this.el.musicLoop) {
+      const loop = this.music.loop;
+      this.el.musicLoop.setAttribute('aria-pressed', String(loop));
+      this.el.musicLoop.title = loop
+        ? 'Loop on — click to play one track at a time'
+        : 'Loop off — next track plays automatically';
+    }
+
+    if (this.el.musicNext) {
+      this.el.musicNext.disabled = this.tracks.length < 2;
+    }
   }
 
   updateMusicUI() {
@@ -911,7 +1103,10 @@ class PassHuntApp {
         if (this.currentScreen === 'stage' && this.isStageRevealing()) {
           return;
         }
-        this.openDialog(this.el.helpDialog);
+        this.openHelp(
+          button?.dataset.helpGame ||
+            (this.currentScreen === 'stage' ? this.activeStage?.game : 'general'),
+        );
         break;
       case 'open-pass':
         this.openPass();
@@ -954,6 +1149,9 @@ class PassHuntApp {
         break;
       case 'print-pass':
         window.print();
+        break;
+      case 'download-certificate':
+        this.handleCertificateDownload();
         break;
       default:
         break;
@@ -1021,7 +1219,7 @@ class PassHuntApp {
 
     if (!canMergeLocal) {
       // Never carry another account's local progress into this account.
-      this.progress = { stages: {}, verified: false };
+      this.progress = { stages: {}, verified: false, verifiedAt: null };
       clearProgress();
     }
 
@@ -1386,7 +1584,7 @@ class PassHuntApp {
 
     this.authenticated = false;
     this.player = null;
-    this.progress = { stages: {}, verified: false };
+    this.progress = { stages: {}, verified: false, verifiedAt: null };
     clearPlayer();
     clearProgress();
     this.updateProfileButton();
@@ -1576,8 +1774,38 @@ class PassHuntApp {
     this.navigate('scan');
   }
 
+  startUpdateTimer() {
+    window.clearInterval(this.updateTimer);
+    this.updateTimer = window.setInterval(() => this.checkForUpdates(), 45000);
+    this.checkForUpdates();
+  }
+
+  pauseForBackground() {
+    this.music.pause();
+    document.documentElement.dataset.pageHidden = 'true';
+    this.updateMusicPlayerState();
+  }
+
+  resumeFromBackground() {
+    if (document.hidden) {
+      return;
+    }
+
+    const wasHidden = document.documentElement.dataset.pageHidden === 'true';
+    delete document.documentElement.dataset.pageHidden;
+
+    if (!wasHidden || document.documentElement.dataset.sound === 'off') {
+      return;
+    }
+
+    this.startMusic();
+  }
+
   startMusic() {
-    if (document.documentElement.dataset.sound === 'off') {
+    if (
+      document.hidden ||
+      document.documentElement.dataset.sound === 'off'
+    ) {
       return;
     }
 
@@ -1603,7 +1831,11 @@ class PassHuntApp {
     }
   }
 
-  navigate(screenName, { focus = true } = {}) {
+  navigate(screenName, { focus = true, after = null } = {}) {
+    const changed = this.currentScreen !== screenName;
+    const navToken = changed ? ++this.navToken : this.navToken;
+    const transition = changed ? loadingScreen.playTransition() : null;
+
     if (this.currentScreen === 'scan' && screenName !== 'scan') {
       this.stopScanner();
     }
@@ -1632,6 +1864,18 @@ class PassHuntApp {
     if (focus) {
       window.requestAnimationFrame(() => this.focusScreen());
     }
+
+    if (typeof after === 'function') {
+      if (!transition) {
+        after();
+      } else {
+        transition.then(() => {
+          if (this.navToken === navToken && this.currentScreen === screenName) {
+            after();
+          }
+        });
+      }
+    }
   }
 
   focusScreen() {
@@ -1640,6 +1884,12 @@ class PassHuntApp {
         this.zipGame.focus();
       } else if (this.activeStage?.game === 'sudoku') {
         this.sudokuGame.focus();
+      } else if (this.activeStage?.game === 'clownfish') {
+        this.clownfishGame.focus();
+      } else if (this.activeStage?.game === 'lingo') {
+        this.lingoGame.focus();
+      } else if (this.activeStage?.game === 'crossword') {
+        this.crosswordGame.focus();
       } else {
         this.stageGame.focus();
       }
@@ -1684,6 +1934,18 @@ class PassHuntApp {
       return this.sudokuGame.isPlaying || this.sudokuGame.isFinishing;
     }
 
+    if (this.activeStage.game === 'clownfish') {
+      return this.clownfishGame.isPlaying || this.clownfishGame.isFinishing;
+    }
+
+    if (this.activeStage.game === 'lingo') {
+      return this.lingoGame.isPlaying || this.lingoGame.isFinishing;
+    }
+
+    if (this.activeStage.game === 'crossword') {
+      return this.crosswordGame.isPlaying || this.crosswordGame.isFinishing;
+    }
+
     return this.stageGame.game?.status === GAME_STATUS.PLAYING;
   }
 
@@ -1696,6 +1958,18 @@ class PassHuntApp {
       return this.sudokuGame.isFinishing;
     }
 
+    if (this.activeStage?.game === 'clownfish') {
+      return this.clownfishGame.isFinishing;
+    }
+
+    if (this.activeStage?.game === 'lingo') {
+      return this.lingoGame.isFinishing;
+    }
+
+    if (this.activeStage?.game === 'crossword') {
+      return this.crosswordGame.isFinishing;
+    }
+
     return this.stageGame.isRevealing;
   }
 
@@ -1703,6 +1977,9 @@ class PassHuntApp {
     this.stageGame.deactivate();
     this.zipGame.deactivate();
     this.sudokuGame.deactivate();
+    this.clownfishGame.deactivate();
+    this.lingoGame.deactivate();
+    this.crosswordGame.deactivate();
   }
 
   abandonActiveAttempt() {
@@ -1764,31 +2041,64 @@ class PassHuntApp {
     this.stageGame.deactivate();
     this.zipGame.deactivate();
     this.sudokuGame.deactivate();
+    this.clownfishGame.deactivate();
+    this.lingoGame.deactivate();
+    this.crosswordGame.deactivate();
     this.setChallengeView(game);
 
     if (game === 'zip') {
       this.zipGame.start(stage);
     } else if (game === 'sudoku') {
       this.sudokuGame.start();
+    } else if (game === 'clownfish') {
+      this.clownfishGame.start();
+    } else if (game === 'lingo') {
+      this.lingoGame.start();
+    } else if (game === 'crossword') {
+      this.crosswordGame.start(pickCrosswordPuzzle(stage.booth));
     } else {
       this.stageGame.start(stage.word);
     }
 
-    this.el.stageBooth.textContent = `BOOTH ${stage.booth}`;
+    this.el.stageBooth.textContent = boothLabel(stage.booth);
     this.el.stageTitle.textContent = stage.title;
     this.refreshStageMeta();
-    this.navigate('stage', { focus: false });
-    this.showWelcome(stage);
+    this.navigate('stage', {
+      focus: false,
+      after: () => {
+        if (this.currentScreen === 'stage' && this.activeStage === stage) {
+          this.showWelcome(stage);
+        }
+      },
+    });
   }
 
   setChallengeView(game) {
     const isZip = game === 'zip';
     const isSudoku = game === 'sudoku';
-    this.el.boardScroll.hidden = isZip || isSudoku;
-    this.el.keyboard.hidden = isZip || isSudoku;
+    const isClownfish = game === 'clownfish';
+    const isLingo = game === 'lingo';
+    const isCrossword = game === 'crossword';
+    this.el.boardScroll.hidden =
+      isZip || isSudoku || isClownfish || isLingo || isCrossword;
+    this.el.keyboard.hidden =
+      isZip || isSudoku || isClownfish || isLingo || isCrossword;
     this.el.zipStage.hidden = !isZip;
     this.el.sudokuStage.hidden = !isSudoku;
-    this.el.stageAttempts.textContent = isSudoku ? 'EASY' : isZip ? 'ONE PATH' : 'ENDLESS';
+    this.el.clownfishStage.hidden = !isClownfish;
+    this.el.lingoStage.hidden = !isLingo;
+    this.el.crosswordStage.hidden = !isCrossword;
+    this.el.stageAttempts.textContent = isSudoku
+      ? 'EASY'
+      : isZip
+        ? 'ONE PATH'
+        : isClownfish
+          ? '5 TO WIN'
+          : isLingo
+            ? '10 IN A ROW'
+            : isCrossword
+              ? 'FRESH GRID'
+              : 'ENDLESS';
   }
 
   showWelcome(stage) {
@@ -1796,31 +2106,52 @@ class PassHuntApp {
     const cleared = typeof record?.code === 'string' && record.code.length > 0;
     const isZip = stage.game === 'zip';
     const isSudoku = stage.game === 'sudoku';
+    const isClownfish = stage.game === 'clownfish';
+    const isLingo = stage.game === 'lingo';
+    const isCrossword = stage.game === 'crossword';
     const fresh = stage.random !== false;
 
-    this.el.welcomeBooth.textContent = `BOOTH ${stage.booth}`;
+    this.el.welcomeBooth.textContent = boothLabel(stage.booth);
     this.el.welcomeStatus.textContent = cleared ? 'ALREADY CLEARED' : 'CHECKED IN';
     this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared);
     this.el.welcomeStageName.textContent = stage.title;
     this.el.welcomeAttempts.textContent = isSudoku
-      ? 'Easy · 9×9 grid'
+      ? 'Easy · 3×3 grid'
       : isZip
         ? 'One path'
-        : 'Endless tries';
+        : isClownfish
+          ? '5 points to win'
+          : isLingo
+            ? '10 correct to clear'
+            : isCrossword
+              ? '5 clues · fresh grid'
+              : 'Endless tries';
     this.el.welcomeCopy.textContent = cleared
       ? 'You have already cleared this booth. Replay it for fun, or take your Pass Word to the final gate.'
       : isSudoku
         ? `You’re checked in. ${fresh ? 'A fresh grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Wrong placements turn red, so you can correct them without losing the run.`
         : isZip
           ? `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Start at the green letter, fill every cell, and make the checkpoint letters spell an English word. Use Hint if you get stuck.`
-          : `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
+          : isClownfish
+            ? `You’re checked in. ${fresh ? 'A fresh run every time. ' : ''}Answer one-word questions: correct answers dive deeper, misses and timeouts float you up. Reach 5 points to clear the run.`
+            : isLingo
+              ? `You’re checked in. ${fresh ? 'Fresh questions every run. ' : ''}Answer all 10 language questions correctly. One wrong answer ends the run — there is no timer, so take your time.`
+              : isCrossword
+                ? `You’re checked in. ${fresh ? 'A fresh five-answer grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
+                : `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
     this.el.welcomeStart.textContent = cleared
       ? 'Replay booth'
       : isSudoku
         ? 'Start the grid'
         : isZip
           ? 'Start the zip'
-          : 'Start the word';
+          : isClownfish
+            ? 'Start the dive'
+            : isLingo
+              ? 'Start the streak'
+              : isCrossword
+                ? 'Start the crossword'
+                : 'Start the word';
     this.el.welcomeStart.dataset.label = this.el.welcomeStart.textContent;
     this.el.welcomeStart.disabled = false;
     this.el.welcomePass.hidden = !cleared;
@@ -1855,6 +2186,12 @@ class PassHuntApp {
       this.zipGame.focus();
     } else if (this.activeStage?.game === 'sudoku') {
       this.sudokuGame.focus();
+    } else if (this.activeStage?.game === 'clownfish') {
+      this.clownfishGame.begin();
+    } else if (this.activeStage?.game === 'lingo') {
+      this.lingoGame.begin();
+    } else if (this.activeStage?.game === 'crossword') {
+      this.crosswordGame.begin();
     } else {
       this.stageGame.focus();
     }
@@ -1999,15 +2336,35 @@ class PassHuntApp {
     }
   }
 
-  handleCodeSubmit(event) {
+  async handleCodeSubmit(event) {
     event.preventDefault();
-    const stage = parseStageInput(this.el.codeInput.value);
+    const value = this.el.codeInput.value;
+    this.el.codeSubmit.disabled = true;
+
+    let stage = null;
+    const booth = await resolveBoothCode(value);
+
+    if (booth) {
+      const game = normalizeStageGame(booth.game);
+      stage = {
+        id: booth.id,
+        booth: booth.id,
+        game,
+        letters: game === 'zip' ? Number(booth.letters) || 5 : 5,
+        random: !booth.word,
+        title: booth.title,
+        ...(booth.word ? { word: String(booth.word).toUpperCase() } : {}),
+      };
+    } else {
+      stage = parseStageInput(value);
+    }
 
     if (!stage) {
       this.el.codeError.textContent =
-        'Check the code. It should look like W1-W, W2-Z6, or W3-S.';
+        'Check the code. Enter the booth code printed under the QR, the booth ID, or use a code like W1-W, W2-Z6, W3-S, W4-C, W5-L, or W6-X.';
       this.el.codeInput.setAttribute('aria-invalid', 'true');
       this.el.codeInput.focus();
+      this.el.codeSubmit.disabled = this.el.codeInput.value.trim().length < 3;
       return;
     }
 
@@ -2086,14 +2443,29 @@ class PassHuntApp {
     }
 
     this.player = ensurePassPhrase(this.player);
-    const count = stageList(this.progress).length;
     const words = this.player.passPhrase;
+    const collected = stageList(this.progress);
 
-    if (count >= words.length) {
+    if (collected.length >= 5) {
       return { code: null, isNew: false, full: true };
     }
 
-    const code = words[count];
+    const used = new Map();
+
+    for (const entry of collected) {
+      const word = String(entry.code ?? '').toLowerCase();
+      used.set(word, (used.get(word) ?? 0) + 1);
+    }
+
+    const code = words.find(
+      (word) =>
+        (used.get(word) ?? 0) < words.filter((candidate) => candidate === word).length,
+    );
+
+    if (!code) {
+      return { code: null, isNew: false, full: true };
+    }
+
     this.progress.stages[stage.id] = {
       id: stage.id,
       title: stage.title,
@@ -2107,6 +2479,9 @@ class PassHuntApp {
   showWinResult(outcome, record) {
     const isZip = this.activeStage?.game === 'zip';
     const isSudoku = this.activeStage?.game === 'sudoku';
+    const isClownfish = this.activeStage?.game === 'clownfish';
+    const isLingo = this.activeStage?.game === 'lingo';
+    const isCrossword = this.activeStage?.game === 'crossword';
     const tries = outcome.tries;
     const mistakes = outcome.mistakes ?? 0;
     this.el.resultMark.dataset.state = 'won';
@@ -2116,7 +2491,13 @@ class PassHuntApp {
       ? 'SUDOKU COMPLETE'
       : isZip
         ? 'WORD ZIP COMPLETE'
-        : 'BOOTH CLEARED';
+        : isClownfish
+          ? 'CLOWNFISH RUN COMPLETE'
+          : isLingo
+            ? 'LINGO RUN COMPLETE'
+            : isCrossword
+              ? 'CROSSWORD COMPLETE'
+              : 'BOOTH CLEARED';
     this.el.resultTitle.textContent = record.full
       ? 'Pass already complete'
       : record.isNew
@@ -2134,6 +2515,18 @@ class PassHuntApp {
       this.el.resultText.textContent = `Grid complete ${mistakeText}. This Pass Word is now on your pass.`;
     } else if (record.isNew && isZip) {
       this.el.resultText.textContent = `You traced ${outcome.foundWord || outcome.answer}. This Pass Word is now on your pass.`;
+    } else if (record.isNew && isClownfish) {
+      const questionText = tries === 1 ? '1 question' : `${tries} questions`;
+      this.el.resultText.textContent = `You dived to five points in ${questionText}. This Pass Word is now on your pass.`;
+    } else if (record.isNew && isLingo) {
+      this.el.resultText.textContent =
+        'Ten correct answers in a row. This Pass Word is now on your pass.';
+    } else if (record.isNew && isCrossword) {
+      const mistakeText =
+        mistakes === 0
+          ? 'with no mistakes'
+          : `with ${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}`;
+      this.el.resultText.textContent = `Crossword complete ${mistakeText}. This Pass Word is now on your pass.`;
     } else if (record.isNew) {
       this.el.resultText.textContent = `You got it in ${tries} ${tries === 1 ? 'try' : 'tries'}. This Pass Word is now on your pass.`;
     } else {
@@ -2154,8 +2547,30 @@ class PassHuntApp {
   }
 
   showLossResult(outcome) {
+    const isLingo = this.activeStage?.game === 'lingo';
     this.el.resultMark.dataset.state = 'lost';
     this.el.resultMark.innerHTML = '<svg class="icon"><use href="#icon-x"></use></svg>';
+
+    if (isLingo) {
+      const round = Math.min(
+        10,
+        Math.max(1, Number(outcome.round) || Number(outcome.tries) || 1),
+      );
+      this.el.resultKicker.textContent = 'GAME OVER';
+      this.el.resultTitle.textContent = 'One wrong answer';
+      this.el.resultText.textContent = `You fell at question ${round} of 10. The correct answer was “${
+        outcome.answer || 'unknown'
+      }”. Answer all ten correctly to claim the Pass Word.`;
+      this.el.resultCodeWrap.hidden = true;
+      this.el.resultAnswerWrap.hidden = true;
+      this.el.resultPrimary.textContent = 'Retry from question 1';
+      this.el.resultSecondary.hidden = true;
+      this.el.resultHome.hidden = false;
+      this.refreshStageMeta();
+      this.openDialog(this.el.resultDialog);
+      return;
+    }
+
     this.el.resultKicker.textContent = 'BOOTH NOT CLEARED';
     this.el.resultTitle.textContent = 'Stage not cleared';
     this.el.resultText.textContent = 'Take another run at it, or move on to the next booth.';
@@ -2216,10 +2631,23 @@ class PassHuntApp {
 
     this.activeAttemptId = payload.attemptId || null;
     this.el.resultDialog.close();
-    this.stageGame.start(this.activeStage.word);
+
+    if (this.activeStage.game === 'clownfish') {
+      this.clownfishGame.start();
+      this.clownfishGame.begin();
+    } else if (this.activeStage.game === 'lingo') {
+      this.lingoGame.start();
+      this.lingoGame.begin();
+    } else if (this.activeStage.game === 'crossword') {
+      this.crosswordGame.start(pickCrosswordPuzzle(this.activeStage.booth));
+      this.crosswordGame.begin();
+    } else {
+      this.stageGame.start(this.activeStage.word);
+    }
+
     this.refreshStageMeta();
     this.startMusic();
-    this.stageGame.focus();
+    this.focusScreen();
   }
 
   openPass(force = false) {
@@ -2247,14 +2675,16 @@ class PassHuntApp {
 
   renderPass() {
     this.passToken += 1;
-    const stages = stageList(this.progress);
-    const hasCodes = stages.length > 0;
+    const allStages = stageList(this.progress);
+    const stages = allStages.slice(0, 5);
+    const hasCodes = allStages.length > 0;
 
     this.el.passTicket.hidden = !hasCodes;
     this.el.passEmpty.hidden = hasCodes;
     this.el.passActions.hidden = !hasCodes;
     this.el.passNote.hidden = !hasCodes;
-    this.el.passSentence.hidden = !hasCodes;
+    this.el.passSentence.hidden = true;
+    this.el.passCertificate.hidden = true;
     this.el.passCodes.replaceChildren();
 
     if (this.el.passPrint) {
@@ -2295,11 +2725,25 @@ class PassHuntApp {
     this.loadPassQr(stages);
   }
 
+  getPassWords(stages = stageList(this.progress)) {
+    const collected = stages
+      .slice(0, 5)
+      .map((stage) => String(stage?.code ?? '').trim().toLowerCase())
+      .filter(Boolean);
+
+    if (collected.length < 5) {
+      return collected;
+    }
+
+    return normalizePassPhrase(this.player?.passPhrase) ?? collected;
+  }
+
   renderPassSentence(stages) {
-    const words = stages.slice(0, 5).map((stage) => stage.code);
+    const words = this.getPassWords(stages);
     const enough = words.length === 5;
     const verified = Boolean(this.progress.verified) && enough;
 
+    this.el.passSentence.hidden = !enough;
     this.el.passSentenceWords.replaceChildren();
 
     for (const word of words) {
@@ -2314,26 +2758,37 @@ class PassHuntApp {
     this.el.passSentenceInput.value = '';
     this.el.passSentenceSubmit.disabled = !enough;
     this.el.passSentenceForm.hidden = !enough || verified;
+    this.el.passCertificate.hidden = !verified;
     this.el.passSentenceStatus.classList.toggle('is-success', verified);
     this.el.passSentenceStatus.classList.remove('is-error');
+    this.updateSentenceCount();
 
     if (verified) {
-      this.el.passSentenceStatus.textContent = 'Sentence verified. Keep this pass for the final gate.';
-    } else if (!enough) {
-      const remaining = 5 - words.length;
-      this.el.passSentenceStatus.textContent = `Collect ${remaining} more Pass ${
-        remaining === 1 ? 'Word' : 'Words'
-      } to unlock the sentence.`;
-    } else {
+      if (!this.progress.verifiedAt) {
+        this.progress.verifiedAt = new Date().toISOString();
+        saveProgress(this.progress);
+      }
+
+      this.el.passSentenceStatus.textContent = 'Sentence verified. Your certificate is ready.';
+      this.renderCertificate(words);
+    } else if (enough) {
       this.el.passSentenceStatus.textContent =
-        'Five Pass Words collected. Write them in any order; punctuation is optional.';
+        'Five Pass Words collected. Build the sentence in any order; punctuation is optional.';
     }
+  }
+
+  updateSentenceCount() {
+    const count = (this.el.passSentenceInput.value.match(/[a-z]+/gi) ?? []).length;
+
+    this.el.passSentenceCount.textContent = `${count} of 5 words`;
+    this.el.passSentenceCount.classList.toggle('is-complete', count === 5);
+    this.el.passSentenceCount.classList.toggle('is-over', count > 5);
   }
 
   handleSentenceSubmit(event) {
     event.preventDefault();
-    const stages = stageList(this.progress);
-    const words = stages.slice(0, 5).map((stage) => stage.code);
+    const stages = stageList(this.progress).slice(0, 5);
+    const words = this.getPassWords(stages);
 
     if (words.length !== 5) {
       return;
@@ -2341,16 +2796,94 @@ class PassHuntApp {
 
     if (sentenceMatches(words, this.el.passSentenceInput.value)) {
       this.progress.verified = true;
+      this.progress.verifiedAt = this.progress.verifiedAt || new Date().toISOString();
       saveProgress(this.progress);
       this.renderPassSentence(stages);
+      this.showToast('Certificate ready');
+      const reduceMotion =
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+      window.requestAnimationFrame(() => {
+        this.el.passCertificate.scrollIntoView({
+          behavior: reduceMotion ? 'auto' : 'smooth',
+          block: 'center',
+        });
+      });
       return;
     }
 
+    const typed = (this.el.passSentenceInput.value.match(/[a-z]+/gi) ?? []).length;
     this.el.passSentenceError.textContent =
-      'Those words do not match your five Pass Words. Check the words and try again.';
+      typed === 5
+        ? 'Those words do not match your five Pass Words. Check the words and try again.'
+        : `Add exactly five words. You wrote ${typed}.`;
     this.el.passSentenceInput.setAttribute('aria-invalid', 'true');
     this.el.passSentenceStatus.classList.add('is-error');
     this.el.passSentenceInput.focus();
+  }
+
+  async renderCertificate(words = this.getPassWords()) {
+    if (!this.progress.verified || words.length !== 5) {
+      return false;
+    }
+
+    const token = ++this.certificateToken;
+    const stages = stageList(this.progress).slice(0, 5);
+    const serial = passSerial(stages);
+    const name = this.player?.name || 'Hunter';
+    const issuedAt = new Date(this.progress.verifiedAt || Date.now());
+    const date = Number.isNaN(issuedAt.getTime()) ? new Date() : issuedAt;
+    const dateLabel = new Intl.DateTimeFormat('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    }).format(date);
+
+    this.el.passCertificateCopy.textContent = `Issued to ${name} by Pass Hunt on ${dateLabel}.`;
+    this.el.passCertificateCanvas.setAttribute(
+      'aria-label',
+      `Pass Hunt completion certificate for ${name}, issued ${dateLabel}`,
+    );
+
+    try {
+      await drawCertificate(this.el.passCertificateCanvas, {
+        name,
+        date,
+        serial,
+        words,
+      });
+    } catch {
+      if (token === this.certificateToken) {
+        this.el.passCertificate.hidden = true;
+        this.showToast('The certificate could not be drawn on this device.');
+      }
+
+      return false;
+    }
+
+    return token === this.certificateToken;
+  }
+
+  async handleCertificateDownload() {
+    const stages = stageList(this.progress).slice(0, 5);
+    const words = this.getPassWords(stages);
+
+    if (!this.progress.verified || words.length !== 5) {
+      return;
+    }
+
+    try {
+      if (!(await this.renderCertificate(words))) {
+        throw new Error('The certificate is not ready.');
+      }
+
+      await downloadCertificate(
+        this.el.passCertificateCanvas,
+        certificateFileName(passSerial(stages)),
+      );
+      this.showToast('Certificate downloaded');
+    } catch {
+      this.showToast('The certificate could not be downloaded.');
+    }
   }
 
   async loadPassQr(stages) {
@@ -2402,7 +2935,7 @@ class PassHuntApp {
 
   refreshProgress() {
     const stages = this.authenticated ? stageList(this.progress) : [];
-    const count = stages.length;
+    const count = Math.min(stages.length, 5);
 
     this.el.homeProgress.hidden = count === 0;
     this.el.passCta.hidden = count === 0;
@@ -2417,7 +2950,7 @@ class PassHuntApp {
     );
     this.el.homeCodeChips.replaceChildren();
 
-    for (const stage of stages.slice(-5)) {
+    for (const stage of stages.slice(0, 5)) {
       const chip = document.createElement('span');
       chip.className = 'code-chip';
 
@@ -2426,13 +2959,6 @@ class PassHuntApp {
 
       chip.append(booth, document.createTextNode(stage.code));
       this.el.homeCodeChips.append(chip);
-    }
-
-    if (count > 5) {
-      const extra = document.createElement('span');
-      extra.className = 'code-chip';
-      extra.textContent = `+${count - 5} more`;
-      this.el.homeCodeChips.append(extra);
     }
 
     this.refreshStageMeta();
@@ -2450,6 +2976,12 @@ class PassHuntApp {
       this.el.stageState.innerHTML = '<span class="live-dot"></span> TRACE THE WORD';
     } else if (this.activeStage?.game === 'sudoku') {
       this.el.stageState.innerHTML = '<span class="live-dot"></span> FILL THE GRID';
+    } else if (this.activeStage?.game === 'clownfish') {
+      this.el.stageState.innerHTML = '<span class="live-dot"></span> DIVE TO FIVE';
+    } else if (this.activeStage?.game === 'lingo') {
+      this.el.stageState.innerHTML = '<span class="live-dot"></span> TEN IN A ROW';
+    } else if (this.activeStage?.game === 'crossword') {
+      this.el.stageState.innerHTML = '<span class="live-dot"></span> READ THE CLUES';
     } else if (this.stageGame.game?.status === GAME_STATUS.LOST) {
       this.el.stageState.innerHTML = '<span class="live-dot"></span> TRY AGAIN';
     } else {
@@ -2524,6 +3056,70 @@ class PassHuntApp {
     this.stageGame.toast(message);
   }
 
+  buildHelpSudoku() {
+    const grid = this.el.helpSudokuGrid;
+
+    if (!grid || grid.childElementCount) {
+      return;
+    }
+
+    for (let boxRow = 0; boxRow < 3; boxRow += 1) {
+      for (let boxCol = 0; boxCol < 3; boxCol += 1) {
+        const box = document.createElement('div');
+        box.className = 'help-sudoku-box';
+
+        if (boxRow === 0 && boxCol === 0) {
+          box.classList.add('is-focus');
+        }
+
+        for (let row = 0; row < 3; row += 1) {
+          for (let col = 0; col < 3; col += 1) {
+            const gridRow = boxRow * 3 + row;
+            const gridCol = boxCol * 3 + col;
+            const cell = document.createElement('span');
+            cell.className = 'help-sudoku-cell';
+            cell.textContent = String(
+              ((gridRow * 3 + Math.floor(gridRow / 3) + gridCol) % 9) + 1,
+            );
+            box.append(cell);
+          }
+        }
+
+        grid.append(box);
+      }
+    }
+  }
+
+  openHelp(mode = 'general') {
+    const game = ['wordle', 'zip', 'sudoku', 'clownfish', 'lingo', 'crossword'].includes(mode)
+      ? mode
+      : 'general';
+    const content = HELP_CONTENT[game];
+    this.buildHelpSudoku();
+
+    if (this.el.helpKicker) {
+      this.el.helpKicker.textContent = content.kicker;
+    }
+
+    if (this.el.helpTitle) {
+      this.el.helpTitle.textContent = content.title;
+    }
+
+    if (this.el.helpLead) {
+      this.el.helpLead.textContent = content.lead;
+    }
+
+    for (const panel of this.el.helpPanels) {
+      panel.hidden = panel.dataset.helpPanel !== game;
+    }
+
+    if (this.el.helpDialog) {
+      this.el.helpDialog.dataset.mode = game;
+    }
+
+    this.openDialog(this.el.helpDialog);
+  }
+
   openDialog(dialog) {
     if (!dialog || dialog.open) {
       return;
@@ -2585,7 +3181,11 @@ function takePendingStage() {
       return null;
     }
 
-    const game = ['wordle', 'zip', 'sudoku'].includes(stage.game) ? stage.game : 'wordle';
+    const game = ['wordle', 'zip', 'sudoku', 'clownfish', 'lingo', 'crossword'].includes(
+      stage.game,
+    )
+      ? stage.game
+      : 'wordle';
 
     if (!stage.random && !/^[A-Z]{5}$/.test(String(stage.word || '').toUpperCase())) {
       return null;
@@ -2637,9 +3237,79 @@ function takeOAuthError() {
   }
 }
 
+
+
+const HELP_CONTENT = Object.freeze({
+  general: {
+    kicker: 'THE RULES',
+    title: 'Find the words. Lets play.',
+    lead: 'Scan in, solve the challenge, and collect a Pass Word.',
+  },
+  wordle: {
+    kicker: 'WORDLE BOOTH',
+    title: 'Find the five-letter word.',
+    lead: 'Green, yellow, and grey tiles show how close each guess is.',
+  },
+  zip: {
+    kicker: 'WORD ZIP BOOTH',
+    title: 'Trace one path.',
+    lead: 'Fill every cell once and make the checkpoint letters spell a word.',
+  },
+  sudoku: {
+    kicker: 'SUDOKU BOOTH',
+    title: 'Complete the grid.',
+    lead: 'Fill every row, column, and 3×3 box with the digits 1–9.',
+  },
+  clownfish: {
+    kicker: 'CLOWNFISH RUN',
+    title: 'Dive to five.',
+    lead: 'One-word answers. Correct dives deeper, misses float up, five points wins.',
+  },
+  lingo: {
+    kicker: 'LINGO RUN',
+    title: 'Ten in a row.',
+    lead: 'Ten language questions. One wrong answer ends the run. There is no timer.',
+  },
+  crossword: {
+    kicker: 'CROSSWORD BOOTH',
+    title: 'Read the clues. Fill the grid.',
+    lead: 'Five interlocking answers, a fresh grid every run, and no way to lose.',
+  },
+});
+
+function shuffleTracks(tracks) {
+  const shuffled = [...tracks];
+
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[swap]] = [shuffled[swap], shuffled[index]];
+  }
+
+  return shuffled;
+}
+
+function trackTitle(track) {
+  if (track?.title) {
+    return String(track.title);
+  }
+
+  return String(track?.name || 'Music').replace(/\.[^.]+$/, '') || 'Music';
+}
+
+function boothLabel(booth) {
+  const value = String(booth ?? '').trim().toUpperCase();
+  return /^BOOTH(?:[_-]|\d|$)/.test(value) ? value : `BOOTH ${value}`;
+}
+
 function normalizeStageGame(value) {
   const game = String(value ?? '').toLowerCase();
-  return game === 'zip' || game === 'sudoku' ? game : 'wordle';
+  return game === 'zip' ||
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+    ? game
+    : 'wordle';
 }
 
 function contrastInk(hex) {

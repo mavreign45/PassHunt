@@ -782,6 +782,22 @@ body.host-page {
   color: var(--danger);
 }
 
+.host-studio__status.is-warning,
+.host-code-hint.is-warning {
+  color: var(--danger);
+}
+
+.host-code-hint {
+  margin: -8px 0 0;
+  color: var(--muted-2);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1.5;
+  text-transform: uppercase;
+}
+
 .host-foot {
   display: flex;
   align-items: center;
@@ -957,5 +973,154 @@ body.host-page {
 @media (prefers-reduced-motion: reduce) {
   .host-progress__fill {
     transition: none;
+  }
+}
+
+
+/* ---------- Saved booth QR ---------- */
+
+.checkpoint-card__qr {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.checkpoint-card__qr summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  list-style: none;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.checkpoint-card__qr summary::-webkit-details-marker {
+  display: none;
+}
+
+.checkpoint-card__qr summary::after {
+  color: var(--fg);
+  font-size: 14px;
+  content: '+';
+}
+
+.checkpoint-card__qr[open] summary::after {
+  content: '−';
+}
+
+.checkpoint-card__qr-panel {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.checkpoint-card__qr .booth-card {
+  width: 100%;
+  padding: 12px;
+  gap: 8px;
+  border-radius: var(--radius-sm);
+}
+
+.checkpoint-card__qr .booth-card img {
+  border-radius: 0;
+}
+
+.checkpoint-card__qr-actions {
+  width: 100%;
+  padding-top: 0;
+}
+
+.checkpoint-card__qr-actions .button,
+.checkpoint-card__qr-actions .copy-button {
+  width: 100%;
+}
+
+.checkpoint-card__qr-warning {
+  color: var(--danger);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.45;
+  text-transform: uppercase;
+}
+
+.checkpoint-card__qr-actions .button {
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 10px;
+}
+
+@media (max-width: 560px) {
+  .checkpoint-card__qr-panel {
+    grid-template-columns: 120px minmax(0, 1fr);
+    gap: 10px;
+  }
+}
+
+@media (max-width: 430px) {
+  .checkpoint-card__qr-panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .checkpoint-card__qr .booth-card {
+    width: min(100%, 190px);
+  }
+}
+
+/* ---------- Print a single booth QR ---------- */
+
+.print-booth {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 10mm;
+  }
+
+  body.is-printing-booth > *:not(#print-booth) {
+    display: none !important;
+  }
+
+  body.is-printing-booth #print-booth {
+    display: flex !important;
+    justify-content: center;
+    padding: 0;
+  }
+
+  body.is-printing-booth #print-booth .booth-card {
+    width: 72mm;
+    max-width: 72mm;
+    padding: 8mm;
+    gap: 5mm;
+    border: 2px solid #000000;
+    border-radius: 0;
+    background: #ffffff;
+    color: #000000;
+    box-shadow: none;
+  }
+
+  body.is-printing-booth #print-booth .booth-card img {
+    border-radius: 0;
+    background: #ffffff;
+  }
+
+  body.is-printing-booth #print-booth .booth-card__kicker,
+  body.is-printing-booth #print-booth .booth-card__foot span {
+    opacity: 1;
+  }
+
+  body.is-printing-booth #print-booth .booth-card__foot .booth-card__code {
+    border-top-color: #000000;
+    color: #000000;
+    font-size: 12px;
   }
 }

@@ -1,14 +1,20 @@
-const MINIMUM_VISIBLE = 5000;
+// The branded loader and screen transitions each stay up for about 2 seconds.
+const MINIMUM_VISIBLE = 2000;
+const TRANSITION_VISIBLE = 2000;
+const EXIT_LEAD = 80;
+const EXIT_FADE = 420;
+const BURST_BASE = MINIMUM_VISIBLE - EXIT_LEAD - EXIT_FADE;
 const BURST_STEPS = [
   { at: 0, progress: 0 },
-  { at: 420, progress: 14 },
-  { at: 880, progress: 27 },
-  { at: 1400, progress: 39 },
-  { at: 1950, progress: 52 },
-  { at: 2550, progress: 64 },
-  { at: 3180, progress: 76 },
-  { at: 3860, progress: 87 },
-  { at: 4520, progress: 93 },
+  { at: 130, progress: 15 },
+  { at: 280, progress: 30 },
+  { at: 430, progress: 43 },
+  { at: 580, progress: 55 },
+  { at: 730, progress: 67 },
+  { at: 880, progress: 77 },
+  { at: 1030, progress: 86 },
+  { at: 1180, progress: 93 },
+  { at: 1330, progress: 97 },
 ];
 const wait = (milliseconds) => new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 
@@ -24,17 +30,27 @@ export class LoadingScreen {
     this.finished = false;
     this.finishing = false;
     this.burstTimers = [];
+    this.mode = 'boot';
+    this.hold = Math.max(300, this.minimumVisible - EXIT_LEAD - EXIT_FADE);
+    this.bootComplete = false;
+    this.transitionToken = 0;
+    this.bootDone = new Promise((resolve) => {
+      this.resolveBootDone = resolve;
+    });
 
     if (!this.el) {
+      this.bootComplete = true;
+      this.resolveBootDone();
       return;
     }
 
     this.el.hidden = false;
-    this.scheduleBursts();
+    this.scheduleBursts(this.hold);
+    window.requestAnimationFrame(() => this.restartHamsterAnimations());
   }
 
-  scheduleBursts() {
-    const scale = this.minimumVisible / MINIMUM_VISIBLE;
+  scheduleBursts(duration = this.hold) {
+    const scale = duration / BURST_BASE;
 
     for (const step of BURST_STEPS) {
       if (step.at === 0) {
@@ -43,7 +59,7 @@ export class LoadingScreen {
       }
 
       const timer = window.setTimeout(() => {
-        if (!this.finished) {
+        if (!this.finished || this.mode === 'transition') {
           this.setProgress(step.progress);
         }
       }, step.at * scale);
@@ -74,10 +90,21 @@ export class LoadingScreen {
       return;
     }
 
+    if (this.mode === 'transition') {
+      if (next >= 90) {
+        this.status.textContent = 'ALMOST THERE';
+      } else if (next >= 55) {
+        this.status.textContent = 'TURNING THE PAGE';
+      } else {
+        this.status.textContent = 'LOADING THE NEXT STOP';
+      }
+      return;
+    }
+
     if (next >= 90) {
       this.status.textContent = 'ALMOST READY';
     } else if (next >= 62) {
-      this.status.textContent = 'FINDING FOR CHEESE';
+      this.status.textContent = 'HIDING THE CHECKPOINTS';
     } else if (next >= 28) {
       this.status.textContent = 'FINISHING ASSIGNMENTS';
     } else {
@@ -91,8 +118,9 @@ export class LoadingScreen {
     }
 
     this.finishing = true;
+    this.mode = 'boot';
 
-    const minimum = wait(Math.max(0, this.minimumVisible - (performance.now() - this.startedAt)));
+    const minimum = wait(Math.max(0, this.hold - (performance.now() - this.startedAt)));
     await Promise.allSettled([this.appReady, minimum]);
 
     this.finished = true;
@@ -102,10 +130,77 @@ export class LoadingScreen {
       this.status.textContent = 'READY';
     }
 
-    await wait(160);
+    await wait(EXIT_LEAD);
     document.documentElement.dataset.loading = 'false';
     this.el.classList.add('is-done');
-    await wait(430);
+    await wait(EXIT_FADE);
+    this.el.hidden = true;
+    this.bootComplete = true;
+    this.resolveBootDone?.();
+  }
+
+  restartHamsterAnimations() {
+    if (!this.el?.querySelector) {
+      return;
+    }
+
+    for (const node of this.el.querySelectorAll('.loader-hamster, .loader-hamster *')) {
+      const animations = node.getAnimations?.() ?? [];
+
+      for (const animation of animations) {
+        if (String(animation.animationName || '').startsWith('loader-hamster')) {
+          animation.cancel();
+          animation.play();
+        }
+      }
+    }
+  }
+
+  async playTransition(duration = TRANSITION_VISIBLE) {
+    if (!this.el) {
+      return;
+    }
+
+    if (!this.bootComplete) {
+      return this.bootDone;
+    }
+
+    const token = ++this.transitionToken;
+    const hold = Math.max(300, duration - EXIT_LEAD - EXIT_FADE);
+    this.mode = 'transition';
+    this.el.hidden = false;
+    this.el.classList.remove('is-done');
+    // Force a style flush and restart the hamster if a browser left the
+    // animation in a finished state while the loader was display:none.
+    void this.el.offsetWidth;
+    this.restartHamsterAnimations();
+    this.clearBursts();
+    this.setProgress(0);
+    this.scheduleBursts(hold);
+
+    await wait(hold);
+    if (token !== this.transitionToken) {
+      return;
+    }
+
+    this.clearBursts();
+    this.setProgress(100);
+    if (this.status) {
+      this.status.textContent = 'READY';
+    }
+
+    await wait(EXIT_LEAD);
+    if (token !== this.transitionToken) {
+      return;
+    }
+
+    this.el.classList.add('is-done');
+    await wait(EXIT_FADE);
+
+    if (token !== this.transitionToken) {
+      return;
+    }
+
     this.el.hidden = true;
   }
 }

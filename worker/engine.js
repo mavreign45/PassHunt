@@ -4,6 +4,7 @@ export const PASS_WORD_COUNT = 5;
 
 const PLAYER_ID_PATTERN = /^[A-Za-z0-9_-]{6,40}$/;
 const BOOTH_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,15}$/;
+const BOOTH_CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,31}$/;
 const WORD_PATTERN = /^[A-Z]{5}$/;
 const CHALLENGE_WORD_PATTERN = /^[A-Z]{5,7}$/;
 
@@ -48,6 +49,69 @@ function normalizeBooth(value) {
   return BOOTH_PATTERN.test(booth) ? booth : null;
 }
 
+function normalizeBoothCodeValue(value) {
+  const code = String(value ?? '').trim().toUpperCase();
+  return BOOTH_CODE_PATTERN.test(code) ? code : null;
+}
+
+export function normalizeBoothCode(value) {
+  return normalizeBoothCodeValue(value);
+}
+
+export function defaultBoothCode(idValue, gameValue, lettersValue = 5) {
+  const id = normalizeBooth(idValue);
+
+  if (!id) {
+    return null;
+  }
+
+  const game = normalizeGame(gameValue);
+
+  if (game === 'zip') {
+    return `${id}-Z${normalizeLetters(lettersValue)}`;
+  }
+
+  if (game === 'sudoku') {
+    return `${id}-S`;
+  }
+
+  if (game === 'clownfish') {
+    return `${id}-C`;
+  }
+
+  if (game === 'lingo') {
+    return `${id}-L`;
+  }
+
+  return game === 'crossword' ? `${id}-X` : `${id}-W`;
+}
+
+export function boothCode(booth) {
+  if (!booth) {
+    return null;
+  }
+
+  return (
+    normalizeBoothCodeValue(booth.code) ||
+    defaultBoothCode(booth.id, booth.game, booth.letters)
+  );
+}
+
+export function findBoothByCode(store, value) {
+  const code = normalizeBoothCodeValue(value);
+
+  if (code) {
+    for (const booth of Object.values(store?.booths ?? {})) {
+      if (boothCode(booth) === code) {
+        return booth;
+      }
+    }
+  }
+
+  const boothId = normalizeBooth(value);
+  return (boothId && store?.booths?.[boothId]) || null;
+}
+
 function normalizeWord(value) {
   const word = String(value ?? '').trim().toUpperCase();
   return WORD_PATTERN.test(word) ? word : null;
@@ -60,7 +124,13 @@ function normalizePassWord(value) {
 
 function normalizeGame(value) {
   const game = String(value ?? '').toLowerCase();
-  return game === 'zip' || game === 'sudoku' ? game : 'wordle';
+  return game === 'zip' ||
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+    ? game
+    : 'wordle';
 }
 
 function normalizeLetters(value) {
@@ -122,7 +192,14 @@ function upsertPlayer(store, playerId, playerName) {
   return player;
 }
 
-export function registerBooth(store, boothValue, titleValue, gameValue = 'wordle', lettersValue = 5) {
+export function registerBooth(
+  store,
+  boothValue,
+  titleValue,
+  gameValue = 'wordle',
+  lettersValue = 5,
+  codeValue = '',
+) {
   const id = normalizeBooth(boothValue);
 
   if (!id) {
@@ -132,31 +209,57 @@ export function registerBooth(store, boothValue, titleValue, gameValue = 'wordle
   const timestamp = now();
   const existing = store.booths[id];
   const game = normalizeGame(gameValue);
+  const letters = game === 'zip' ? normalizeLetters(lettersValue) : 5;
+  const existingGame = existing ? normalizeGame(existing.game) : null;
+  const existingLetters = existing ? normalizeLetters(existing.letters) : 5;
+  const changesGame =
+    Boolean(existing) &&
+    (existingGame !== game || (game === 'zip' && existingLetters !== letters));
 
-  if (existing) {
-    const existingGame = normalizeGame(existing.game);
-    const existingLetters = normalizeLetters(existing.letters);
-    const requestedLetters = normalizeLetters(lettersValue);
+  if (existing && changesGame) {
+    const hasAttempts = store.attempts.some((attempt) => attempt.booth === id);
 
-    if (
-      existingGame !== game ||
-      (game === 'zip' && existingLetters !== requestedLetters)
-    ) {
+    if (hasAttempts) {
       return { conflict: true, booth: existing };
     }
+  }
+
+  const explicitCode = normalizeBoothCodeValue(codeValue);
+  const existingCode = normalizeBoothCodeValue(existing?.code);
+  const previousDefault = existing
+    ? defaultBoothCode(id, existingGame, existingLetters)
+    : null;
+  let code = explicitCode || defaultBoothCode(id, game, letters);
+
+  if (!explicitCode && existingCode && (!changesGame || existingCode !== previousDefault)) {
+    code = existingCode;
+  }
+  const codeOwner = Object.values(store.booths).find(
+    (candidate) => candidate && candidate.id !== id && boothCode(candidate) === code,
+  );
+
+  if (codeOwner) {
+    return { codeConflict: true, booth: codeOwner, code };
   }
 
   const booth = {
     id,
     game,
-    letters: game === 'zip' ? normalizeLetters(lettersValue) : 5,
-    title: cleanTitle(titleValue, `World Stage ${id}`),
+    letters,
+    code,
+    title:
+      cleanTitle(titleValue, '') || existing?.title || `World Stage ${id}`,
     random: true,
     createdAt: existing?.createdAt || timestamp,
     updatedAt: timestamp,
   };
   store.booths[id] = booth;
-  return booth;
+
+  return {
+    ...booth,
+    warning: code === id ? 'booth-code-matches-id' : null,
+    updated: Boolean(existing),
+  };
 }
 
 function findLatestAttempt(store, playerId, booth) {
@@ -200,10 +303,22 @@ export function startAttempt(store, { playerId, playerName, booth, word, game })
     return null;
   }
 
-  const answer = mode === 'sudoku' ? null : normalizeChallengeWord(word, mode);
+  const answer =
+    mode === 'sudoku' ||
+    mode === 'clownfish' ||
+    mode === 'lingo' ||
+    mode === 'crossword'
+      ? null
+      : normalizeChallengeWord(word, mode);
   const size = mode === 'zip' ? normalizeLetters(boothRecord.letters) : 5;
 
-  if (mode !== 'sudoku' && !answer) {
+  if (
+    mode !== 'sudoku' &&
+    mode !== 'clownfish' &&
+    mode !== 'lingo' &&
+    mode !== 'crossword' &&
+    !answer
+  ) {
     return null;
   }
 
@@ -429,6 +544,54 @@ function answerEntries(attempt) {
     ];
   }
 
+  if (normalizeGame(attempt.game) === 'clownfish') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'CLOWNFISH',
+        result: Array.from({ length: 9 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        clownfish: true,
+      },
+    ];
+  }
+
+  if (normalizeGame(attempt.game) === 'lingo') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'LINGO',
+        result: Array.from({ length: 5 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        lingo: true,
+      },
+    ];
+  }
+
+  if (normalizeGame(attempt.game) === 'crossword') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'CROSSWORD',
+        result: Array.from({ length: 9 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        crossword: true,
+      },
+    ];
+  }
+
   return (attempt.guesses ?? []).map((guess) => ({
     word: guess.word,
     result: guess.result,
@@ -605,6 +768,9 @@ export function buildDashboard(store, env) {
           at: answer.at,
           won: answer.won,
           sudoku: Boolean(answer.sudoku),
+          clownfish: Boolean(answer.clownfish),
+          lingo: Boolean(answer.lingo),
+          crossword: Boolean(answer.crossword),
           attemptStatus: attempt.status,
         });
       }
@@ -615,6 +781,7 @@ export function buildDashboard(store, env) {
     return {
       id: booth.id,
       title: booth.title,
+      code: boothCode(booth),
       word: booth.word || null,
       game: normalizeGame(booth.game),
       letters: normalizeLetters(booth.letters),
@@ -640,6 +807,9 @@ export function buildDashboard(store, env) {
         at: answer.at,
         won: answer.won,
         sudoku: Boolean(answer.sudoku),
+        clownfish: Boolean(answer.clownfish),
+        lingo: Boolean(answer.lingo),
+        crossword: Boolean(answer.crossword),
         attemptStatus: attempt.status,
         game: normalizeGame(attempt.game),
       });

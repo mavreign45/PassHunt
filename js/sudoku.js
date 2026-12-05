@@ -2,7 +2,10 @@ import {
   SUDOKU_BOX_COLS,
   SUDOKU_BOX_ROWS,
   SUDOKU_SIZE,
+  countSolutions,
   createSudokuPuzzle,
+  isValidBoard,
+  isValidSolution,
 } from './sudoku-core.js';
 
 const ARROW_KEYS = {
@@ -55,6 +58,19 @@ export class SudokuGame {
   start() {
     this.runId += 1;
     this.puzzle = createSudokuPuzzle();
+
+    // Defensive guard: never let a non-unique or malformed grid reach the UI.
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (
+        countSolutions(this.puzzle.puzzle, 2) === 1 &&
+        isValidSolution(this.puzzle.puzzle, this.puzzle.solution)
+      ) {
+        break;
+      }
+
+      this.puzzle = createSudokuPuzzle();
+    }
+
     this.values = this.puzzle.puzzle.map((row) => row.slice());
     this.solution = this.puzzle.solution;
     this.givens = this.puzzle.puzzle;
@@ -189,33 +205,28 @@ export class SudokuGame {
     }
 
     this.values[row][column] = value;
-
-    if (this.solution[row][column] === value) {
-      this.updateWrongCells();
-      this.setMessage('Number placed.');
-      this.render();
-
-      if (this.isComplete()) {
-        this.complete();
-      }
-      return;
-    }
-
     const conflicts = this.findConflicts(row, column, value);
-    this.mistakes += 1;
     this.updateWrongCells();
 
-    if (conflicts.row) {
-      this.setMessage('That number is already in this row.', 'error');
-    } else if (conflicts.column) {
-      this.setMessage('That number is already in this column.', 'error');
-    } else if (conflicts.box) {
-      this.setMessage('That number is already in this 3×3 box.', 'error');
+    if (conflicts.row || conflicts.column || conflicts.box) {
+      this.mistakes += 1;
+
+      if (conflicts.row) {
+        this.setMessage('That number is already in this row.', 'error');
+      } else if (conflicts.column) {
+        this.setMessage('That number is already in this column.', 'error');
+      } else {
+        this.setMessage('That number is already in this 3×3 box.', 'error');
+      }
     } else {
-      this.setMessage('That number does not belong in this cell.', 'error');
+      this.setMessage('Number placed.');
     }
 
     this.render();
+
+    if (this.isComplete()) {
+      this.complete();
+    }
   }
 
   findConflicts(row, column, value) {
@@ -261,7 +272,13 @@ export class SudokuGame {
       for (let column = 0; column < SUDOKU_SIZE; column += 1) {
         const value = this.values[row][column];
 
-        if (value && value !== this.solution[row][column]) {
+        if (!value || this.givens[row][column]) {
+          continue;
+        }
+
+        const conflicts = this.findConflicts(row, column, value);
+
+        if (conflicts.row || conflicts.column || conflicts.box) {
           this.wrong.add(row * SUDOKU_SIZE + column);
         }
       }
@@ -269,9 +286,11 @@ export class SudokuGame {
   }
 
   isComplete() {
-    return this.values.every((row, rowIndex) =>
-      row.every((value, columnIndex) => value === this.solution[rowIndex][columnIndex]),
-    );
+    if (this.values.some((row) => row.some((value) => !value))) {
+      return false;
+    }
+
+    return isValidBoard(this.values);
   }
 
   complete() {

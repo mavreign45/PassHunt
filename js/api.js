@@ -54,6 +54,33 @@ export async function fetchSession() {
   return authRequest('/api/auth/me', { method: 'GET' });
 }
 
+export async function resolveBoothCode(code) {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT);
+
+  try {
+    const response = await fetch(
+      `/api/booths/resolve?code=${encodeURIComponent(String(code ?? ''))}`,
+      {
+        method: 'GET',
+        credentials: 'same-origin',
+        signal: controller.signal,
+      },
+    );
+    const payload = await response.json().catch(() => null);
+
+    if (!response.ok || !payload?.booth) {
+      return null;
+    }
+
+    return payload.booth;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function updateProfilePhoto(picture) {
   return authRequest('/api/profile/photo', {
     method: 'POST',
@@ -65,6 +92,13 @@ export async function savePassPhrase(words) {
   return authRequest('/api/profile/passphrase', {
     method: 'POST',
     body: { words },
+  });
+}
+
+export async function resetPlayerProgress() {
+  return authRequest('/api/profile/reset', {
+    method: 'POST',
+    body: {},
   });
 }
 

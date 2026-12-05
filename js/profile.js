@@ -1,4 +1,4 @@
-import { createPassSentence } from './passphrase.js';
+import { createPassSentence, normalizePassPhrase } from './passphrase.js';
 
 const PLAYER_KEY = 'passhunt.player.v1';
 const PLAYER_ID_PATTERN = /^(?:P|G)-[A-Za-z0-9_-]{6,40}$/;
@@ -20,9 +20,7 @@ export function loadPlayer() {
       return null;
     }
 
-    const passPhrase = Array.isArray(parsed.passPhrase)
-      ? parsed.passPhrase.filter((word) => typeof word === 'string' && word.length > 0).slice(0, 5)
-      : [];
+    const passPhrase = normalizePassPhrase(parsed.passPhrase) ?? [];
     const picture = normalizePicture(parsed.picture);
 
     return {
@@ -45,10 +43,7 @@ export function loadPlayer() {
 }
 
 export function createPlayerFromAccount(account, passPhrase = null) {
-  const words =
-    Array.isArray(passPhrase) && passPhrase.length === 5
-      ? passPhrase.map((word) => String(word ?? '').trim().toLowerCase()).slice(0, 5)
-      : createPassSentence().words;
+  const words = normalizePassPhrase(passPhrase) ?? createPassSentence().words;
   const player = {
     id: String(account.id),
     name: sanitizeName(account.name) || 'Hunter',
@@ -80,13 +75,19 @@ export function updatePlayerPicture(player, picture) {
 }
 
 export function ensurePassPhrase(player) {
-  if (Array.isArray(player.passPhrase) && player.passPhrase.length === 5) {
+  const normalized = normalizePassPhrase(player.passPhrase);
+
+  if (
+    normalized &&
+    Array.isArray(player.passPhrase) &&
+    normalized.every((word, index) => word === player.passPhrase[index])
+  ) {
     return player;
   }
 
   const next = {
     ...player,
-    passPhrase: createPassSentence().words,
+    passPhrase: normalized ?? createPassSentence().words,
   };
   savePlayer(next);
   return next;

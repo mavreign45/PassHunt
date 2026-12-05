@@ -4,6 +4,7 @@ import {
   createStageLink,
   makeQrDataUrl,
   normalizeBooth,
+  normalizeBoothCode,
 } from './qr.js';
 
 const state = {
@@ -15,6 +16,8 @@ const state = {
   refreshTimer: null,
   toastTimer: null,
   copyTimer: null,
+  qrCache: new Map(),
+  printTimer: null,
 };
 
 const el = {};
@@ -30,7 +33,8 @@ function init() {
       !el.dashboard.hidden &&
       document.visibilityState === 'visible' &&
       !state.refreshing &&
-      !el.dashboard.contains(document.activeElement)
+      !el.dashboard.contains(document.activeElement) &&
+      !document.querySelector('.checkpoint-card__qr[open]')
     ) {
       loadDashboard({ silent: true });
     }
@@ -65,6 +69,8 @@ function cacheElements() {
   el.gameInputs = [...document.querySelectorAll('input[name="game"]')];
   el.gameHint = byId('game-hint');
   el.hostBooth = byId('host-booth');
+  el.hostCode = byId('host-code');
+  el.hostCodeHint = byId('host-code-hint');
   el.zipLettersField = byId('zip-letters-field');
   el.hostLetters = byId('host-letters');
   el.hostTitle = byId('host-stage-title');
@@ -77,8 +83,11 @@ function cacheElements() {
   el.boothCardName = byId('booth-card-name');
   el.boothStageTitle = byId('booth-stage-title');
   el.boothManualCode = byId('booth-manual-code');
+  el.boothCardCode = byId('booth-card-code');
   el.boothDownload = byId('booth-download');
   el.boothCopy = byId('booth-copy');
+  el.boothPrint = byId('booth-print');
+  el.printBooth = byId('print-booth');
   el.toast = byId('toast');
 }
 
@@ -97,6 +106,7 @@ function bindEvents() {
       el.boothPreview.hidden = true;
       el.hostError.textContent = '';
       setStudioStatus('');
+      updateCodeHint();
     });
   }
 
@@ -104,24 +114,41 @@ function bindEvents() {
     input.addEventListener('input', () => {
       el.hostError.textContent = '';
       el.hostBooth.removeAttribute('aria-invalid');
+      updateCodeHint();
     });
   }
+
+  el.hostCode.addEventListener('input', () => {
+    const cleaned = normalizeBoothCode(el.hostCode.value) || '';
+    if (el.hostCode.value !== cleaned) {
+      el.hostCode.value = cleaned;
+    }
+    el.hostError.textContent = '';
+    el.hostCode.removeAttribute('aria-invalid');
+    updateCodeHint();
+  });
 
   el.hostLetters.addEventListener('change', () => {
     el.boothPreview.hidden = true;
     el.hostError.textContent = '';
     setStudioStatus('');
+    updateCodeHint();
   });
 
   el.boothCopy.addEventListener('click', () => copyManualCode());
+  el.boothPrint.addEventListener('click', () =>
+    printBoothCard(document.querySelector('#booth-preview .booth-card'), 'booth QR'),
+  );
 
   updateGameHint();
+  updateCodeHint();
 
   document.addEventListener('visibilitychange', () => {
     if (
       document.visibilityState === 'visible' &&
       !el.dashboard.hidden &&
-      !el.dashboard.contains(document.activeElement)
+      !el.dashboard.contains(document.activeElement) &&
+      !document.querySelector('.checkpoint-card__qr[open]')
     ) {
       loadDashboard({ silent: true });
     }
@@ -429,6 +456,133 @@ function renderCheckpoints(dashboard) {
   }
 }
 
+function checkpointStage(checkpoint) {
+  return {
+    id: checkpoint.id,
+    booth: checkpoint.id,
+    title: checkpoint.title,
+    game: checkpoint.game,
+    letters: checkpoint.letters,
+    ...(checkpoint.word ? { word: checkpoint.word } : {}),
+  };
+}
+
+function checkpointQrSection(checkpoint) {
+  const details = document.createElement('details');
+  details.className = 'checkpoint-card__qr';
+
+  const summary = document.createElement('summary');
+  summary.textContent = 'Booth QR, code & download';
+  details.append(summary);
+
+  const panel = document.createElement('div');
+  panel.className = 'checkpoint-card__qr-panel';
+
+  const card = document.createElement('div');
+  card.className = 'booth-card';
+  const kicker = document.createElement('span');
+  kicker.className = 'booth-card__kicker';
+  kicker.textContent = `${
+    checkpoint.game === 'zip'
+      ? 'WORD ZIP'
+      : checkpoint.game === 'sudoku'
+        ? '3×3 SUDOKU'
+        : checkpoint.game === 'clownfish'
+          ? 'CLOWNFISH RUN'
+          : checkpoint.game === 'lingo'
+            ? 'LINGO RUN'
+            : checkpoint.game === 'crossword'
+              ? 'CROSSWORD'
+              : 'WORDLE'
+  } · SCAN TO ENTER`;
+  const image = document.createElement('img');
+  image.alt = `QR code for booth ${checkpoint.id}`;
+  const foot = document.createElement('div');
+  foot.className = 'booth-card__foot';
+  const name = document.createElement('strong');
+  name.textContent = checkpoint.id;
+  const title = document.createElement('span');
+  title.textContent = String(checkpoint.title || '').toUpperCase();
+  const code = checkpoint.code || createManualCode(checkpointStage(checkpoint));
+  const cardCode = document.createElement('span');
+  cardCode.className = 'booth-card__code';
+  cardCode.textContent = code;
+  foot.append(name, title, cardCode);
+  card.append(kicker, image, foot);
+
+  const info = document.createElement('div');
+  info.className = 'booth-preview__info checkpoint-card__qr-actions';
+  const label = document.createElement('span');
+  label.className = 'field__label';
+  label.textContent = 'Booth code';
+  const codeDisplay = document.createElement('code');
+  codeDisplay.textContent = code;
+  const codeWarning = document.createElement('span');
+  codeWarning.className = 'checkpoint-card__qr-warning';
+  codeWarning.textContent =
+    code === checkpoint.id
+      ? 'This code matches the booth ID. Change it in the QR studio before printing.'
+      : '';
+  const copy = document.createElement('button');
+  copy.className = 'copy-button';
+  copy.type = 'button';
+  copy.textContent = 'Copy code';
+  const download = document.createElement('a');
+  download.className = 'button button--secondary';
+  download.download = `pass-hunt-${String(checkpoint.id).toLowerCase()}.png`;
+  download.textContent = 'Download QR';
+  const print = document.createElement('button');
+  print.className = 'button button--secondary';
+  print.type = 'button';
+  print.textContent = 'Print QR';
+  info.append(label, codeDisplay);
+  if (codeWarning.textContent) {
+    info.append(codeWarning);
+  }
+  info.append(copy, download, print);
+  panel.append(card, info);
+  details.append(panel);
+
+  let qrPromise = null;
+  const ensureQr = async () => {
+    if (qrPromise) {
+      return qrPromise;
+    }
+
+    qrPromise = (async () => {
+      const stage = checkpointStage(checkpoint);
+      const link = createStageLink(stage, new URL('/', window.location.origin).href);
+      let dataUrl = state.qrCache.get(link);
+
+      if (!dataUrl) {
+        dataUrl = await makeQrDataUrl(link, { cellSize: 6, margin: 4 });
+        state.qrCache.set(link, dataUrl);
+      }
+
+      image.src = dataUrl;
+      download.href = (await makeBoothCardDataUrl(card, dataUrl)) || dataUrl;
+    })().catch(() => {
+      qrPromise = null;
+      image.alt = `QR code for booth ${checkpoint.id} could not be generated`;
+    });
+
+    return qrPromise;
+  };
+
+  details.addEventListener('toggle', () => {
+    if (details.open) {
+      ensureQr();
+    }
+  });
+  copy.addEventListener('click', () => copyValue(code, copy));
+  print.addEventListener('click', async () => {
+    await ensureQr();
+    printBoothCard(card, `booth ${checkpoint.id}`);
+  });
+
+  return details;
+}
+
 function checkpointCard(checkpoint) {
   const card = document.createElement('article');
   card.className = 'checkpoint-card';
@@ -446,8 +600,14 @@ function checkpointCard(checkpoint) {
     checkpoint.game === 'zip'
       ? 'WORD ZIP'
       : checkpoint.game === 'sudoku'
-        ? 'SUDOKU 9×9'
-        : 'WORDLE';
+        ? 'SUDOKU 3×3'
+        : checkpoint.game === 'clownfish'
+          ? 'CLOWNFISH RUN'
+          : checkpoint.game === 'lingo'
+            ? 'LINGO RUN'
+            : checkpoint.game === 'crossword'
+              ? 'CROSSWORD'
+              : 'WORDLE';
   idRow.append(id, game);
   const title = document.createElement('div');
   title.className = 'checkpoint-card__title';
@@ -460,8 +620,14 @@ function checkpointCard(checkpoint) {
     : checkpoint.game === 'zip'
       ? `RANDOM · ${checkpoint.letters} LETTERS`
       : checkpoint.game === 'sudoku'
-        ? 'RANDOM · 9×9 · EASY'
-        : 'RANDOM · ENDLESS';
+        ? 'RANDOM · 3×3 · EASY'
+        : checkpoint.game === 'clownfish'
+          ? 'RANDOM · 5 POINTS TO WIN'
+          : checkpoint.game === 'lingo'
+            ? 'RANDOM · 10 ROUNDS'
+            : checkpoint.game === 'crossword'
+              ? 'RANDOM · 5 CLUES'
+              : 'RANDOM · ENDLESS';
   top.append(heading, word);
 
   const stats = document.createElement('div');
@@ -502,9 +668,19 @@ function checkpointCard(checkpoint) {
           ? `${Math.max(0, entry.tries - 1)} ${
               entry.tries === 2 ? 'MISTAKE' : 'MISTAKES'
             } · ${formatDuration(entry.durationMs)}`
-          : `${entry.tries} ${entry.tries === 1 ? 'TRY' : 'TRIES'} · ${formatDuration(
-              entry.durationMs,
-            )}`;
+          : checkpoint.game === 'clownfish'
+            ? `${entry.tries} ${entry.tries === 1 ? 'QUESTION' : 'QUESTIONS'} · ${formatDuration(
+                entry.durationMs,
+              )}`
+            : checkpoint.game === 'lingo'
+              ? `10 CORRECT · ${formatDuration(entry.durationMs)}`
+              : checkpoint.game === 'crossword'
+                ? `${Math.max(0, entry.tries - 1)} ${
+                    entry.tries === 2 ? 'MISTAKE' : 'MISTAKES'
+                  } · ${formatDuration(entry.durationMs)}`
+                : `${entry.tries} ${entry.tries === 1 ? 'TRY' : 'TRIES'} · ${formatDuration(
+                  entry.durationMs,
+                )}`;
       row.append(player, metric);
       list.append(row);
     });
@@ -519,7 +695,12 @@ function checkpointCard(checkpoint) {
   const answersLabel = document.createElement('span');
   answersLabel.className = 'checkpoint-card__label';
   answersLabel.textContent =
-    checkpoint.game === 'sudoku' ? 'Latest clears' : 'Latest answers';
+    checkpoint.game === 'sudoku' ||
+    checkpoint.game === 'clownfish' ||
+    checkpoint.game === 'lingo' ||
+    checkpoint.game === 'crossword'
+      ? 'Latest clears'
+      : 'Latest answers';
   answersSection.append(answersLabel);
 
   if (checkpoint.recentAnswers.length) {
@@ -536,11 +717,21 @@ function checkpointCard(checkpoint) {
     }
   } else {
     answersSection.append(
-      emptyLine(checkpoint.game === 'sudoku' ? 'No grid clears yet.' : 'No answers yet.'),
+      emptyLine(
+        checkpoint.game === 'sudoku'
+          ? 'No grid clears yet.'
+          : checkpoint.game === 'clownfish'
+            ? 'No run clears yet.'
+            : checkpoint.game === 'lingo'
+              ? 'No perfect runs yet.'
+              : checkpoint.game === 'crossword'
+                ? 'No crossword clears yet.'
+                : 'No answers yet.',
+      ),
     );
   }
 
-  card.append(top, stats, leaderboardSection, answersSection);
+  card.append(top, stats, checkpointQrSection(checkpoint), leaderboardSection, answersSection);
   return card;
 }
 
@@ -598,6 +789,27 @@ function answerDisplay(answer) {
     return badge;
   }
 
+  if (answer.clownfish) {
+    const badge = document.createElement('span');
+    badge.className = 'host-badge host-badge--pass';
+    badge.textContent = 'RUN CLEARED';
+    return badge;
+  }
+
+  if (answer.lingo) {
+    const badge = document.createElement('span');
+    badge.className = 'host-badge host-badge--pass';
+    badge.textContent = 'TEN IN A ROW';
+    return badge;
+  }
+
+  if (answer.crossword) {
+    const badge = document.createElement('span');
+    badge.className = 'host-badge host-badge--pass';
+    badge.textContent = 'CROSSWORD CLEARED';
+    return badge;
+  }
+
   return answerTiles(answer.word, answer.result);
 }
 
@@ -643,7 +855,13 @@ function answerTiles(word, result) {
 
 function selectedGame() {
   const value = el.gameInputs.find((input) => input.checked)?.value;
-  return value === 'zip' || value === 'sudoku' ? value : 'wordle';
+  return value === 'zip' ||
+    value === 'sudoku' ||
+    value === 'clownfish' ||
+    value === 'lingo' ||
+    value === 'crossword'
+    ? value
+    : 'wordle';
 }
 
 function selectedLetters() {
@@ -664,12 +882,69 @@ function updateGameHint() {
 
   if (game === 'sudoku') {
     el.gameHint.textContent =
-      'A fresh 9×9 Sudoku every run. Easy fixed difficulty, digits 1–9, and wrong placements are marked so players can correct them.';
+      'A fresh 3×3 Sudoku every run. Easy fixed difficulty, digits 1–9, and wrong placements are marked so players can correct them.';
+    return;
+  }
+
+  if (game === 'clownfish') {
+    el.gameHint.textContent =
+      'One-word trivia with a 15-second clock. Correct answers dive deeper, misses float up, and five points clear the run. First miss is free.';
+    return;
+  }
+
+  if (game === 'lingo') {
+    el.gameHint.textContent =
+      'A ten-question language quiz with three choices. No timer. One wrong answer ends the run; answer all ten correctly to clear it.';
+    return;
+  }
+
+  if (game === 'crossword') {
+    el.gameHint.textContent =
+      'A fresh five-answer crossword every run. Players read the clues, fill crossing letters, and fix any red squares after the grid checks itself.';
     return;
   }
 
   el.gameHint.textContent =
     'Endless tries. Green is the right spot, yellow is the wrong spot, grey is not in the word. Every run gets a fresh random word.';
+}
+
+function updateCodeHint() {
+  const booth = normalizeBooth(el.hostBooth.value);
+  const game = selectedGame();
+  let automatic = '';
+
+  if (booth) {
+    try {
+      automatic = createManualCode({
+        booth,
+        game,
+        letters: game === 'zip' ? selectedLetters() : 5,
+      });
+    } catch {
+      automatic = '';
+    }
+  }
+
+  const entered = normalizeBoothCode(el.hostCode.value);
+  el.hostCodeHint.classList.remove('is-warning');
+
+  if (entered && booth && entered === booth) {
+    el.hostCodeHint.textContent =
+      'This code matches the booth ID. Change it so the printed code is easy to tell apart.';
+    el.hostCodeHint.classList.add('is-warning');
+    return;
+  }
+
+  if (entered) {
+    el.hostCodeHint.textContent = `Printed underneath the QR. Automatic code would be ${
+      automatic || 'generated on save'
+    }.`;
+    return;
+  }
+
+  el.hostCodeHint.textContent = automatic
+    ? `Printed underneath the QR. Automatic code: ${automatic}.`
+    : 'Printed underneath the QR. Leave blank to use the automatic code.';
 }
 
 async function handleQrSubmit(event) {
@@ -714,6 +989,18 @@ async function handleQrSubmit(event) {
     return;
   }
 
+  const requestedCode = normalizeBoothCode(el.hostCode.value);
+
+  if (el.hostCode.value.trim() && !requestedCode) {
+    el.hostError.textContent =
+      'Booth codes can use up to 32 letters, numbers, hyphens, or underscores.';
+    el.hostCode.setAttribute('aria-invalid', 'true');
+    el.hostCode.focus();
+    return;
+  }
+
+  const manualCode = requestedCode || createManualCode(stage);
+
   state.qrBusy = true;
   el.hostSubmit.disabled = true;
   el.hostSubmit.textContent = 'Registering…';
@@ -724,20 +1011,24 @@ async function handleQrSubmit(event) {
 
   try {
     // Register first so a displayed QR is always usable by players.
-    await apiRequest('/api/booths', {
+    const response = await apiRequest('/api/booths', {
       method: 'POST',
       body: {
         id: stage.booth,
         game: stage.game,
         letters: stage.letters,
         title: stage.title,
+        code: requestedCode || '',
       },
     });
     registered = true;
 
+    const savedCode = response?.booth?.code || manualCode;
+    const codeWarning =
+      response?.warning === 'booth-code-matches-id' || savedCode === stage.booth;
+    const wasUpdated = Boolean(response?.booth?.updated);
     const link = createStageLink(stage, new URL('/', window.location.origin).href);
     const dataUrl = await makeQrDataUrl(link, { cellSize: 6, margin: 4 });
-    const manualCode = createManualCode(stage);
 
     el.boothQr.src = dataUrl;
     el.boothQr.alt = `QR code for booth ${stage.booth}`;
@@ -747,20 +1038,37 @@ async function handleQrSubmit(event) {
       stage.game === 'zip'
         ? `WORD ZIP ${stage.letters} LETTERS`
         : stage.game === 'sudoku'
-          ? '9×9 SUDOKU'
-          : 'WORDLE'
+          ? '3×3 SUDOKU'
+          : stage.game === 'clownfish'
+            ? 'CLOWNFISH RUN'
+            : stage.game === 'lingo'
+              ? 'LINGO RUN'
+              : stage.game === 'crossword'
+                ? 'CROSSWORD'
+                : 'WORDLE'
     } · SCAN TO ENTER`;
-    el.boothManualCode.textContent = manualCode;
-    el.boothDownload.href = dataUrl;
+    el.boothManualCode.textContent = savedCode;
+    el.boothCardCode.textContent = savedCode;
+    el.boothDownload.href =
+      (await makeBoothCardDataUrl(
+        document.querySelector('#booth-preview .booth-card'),
+        dataUrl,
+      )) || dataUrl;
     el.boothDownload.download = `pass-hunt-${stage.booth.toLowerCase()}.png`;
     el.boothPreview.hidden = false;
 
     setStudioStatus(
-      `Booth ${stage.booth} registered. It now counts toward every hunter’s true-pass progress.`,
+      codeWarning
+        ? `Booth ${stage.booth} ${wasUpdated ? 'updated' : 'registered'}, but its code matches the booth ID. Change the code before printing.`
+        : `Booth ${stage.booth} ${wasUpdated ? 'updated' : 'registered'}. It now counts toward every hunter’s true-pass progress.`,
+      false,
+      codeWarning,
     );
     await loadDashboard({ silent: true });
     el.hostBooth.value = nextBoothId(state.dashboard?.checkpoints ?? []);
     el.hostTitle.value = '';
+    el.hostCode.value = '';
+    updateCodeHint();
   } catch (error) {
     if (error.status === 401) {
       setStudioStatus('Your host session expired. Sign in to register the booth.', true);
@@ -784,26 +1092,48 @@ async function handleQrSubmit(event) {
 }
 
 function nextBoothId(checkpoints) {
-  let highest = 0;
+  let boothHighest = 0;
+  let boothCount = 0;
+  let wordleHighest = 0;
 
   for (const checkpoint of checkpoints) {
-    const match = /^W(\d+)$/i.exec(checkpoint.id);
-    if (match) {
-      highest = Math.max(highest, Number(match[1]));
+    const boothMatch = /^BOOTH(\d+)$/i.exec(checkpoint.id);
+
+    if (boothMatch) {
+      boothCount += 1;
+      boothHighest = Math.max(boothHighest, Number(boothMatch[1]));
+      continue;
+    }
+
+    const wordleMatch = /^W(\d+)$/i.exec(checkpoint.id);
+    if (wordleMatch) {
+      wordleHighest = Math.max(wordleHighest, Number(wordleMatch[1]));
     }
   }
 
-  return `W${highest + 1}`;
+  const prefix = boothCount > 0 ? 'BOOTH' : 'W';
+  const existing = new Set(checkpoints.map((checkpoint) => checkpoint.id));
+  let next = (boothCount > 0 ? boothHighest : wordleHighest) + 1;
+
+  while (existing.has(`${prefix}${next}`)) {
+    next += 1;
+  }
+
+  return `${prefix}${next}`;
 }
 
-function setStudioStatus(message, isError = false) {
+function setStudioStatus(message, isError = false, isWarning = false) {
   el.studioStatus.textContent = message;
   el.studioStatus.classList.toggle('is-error', isError);
+  el.studioStatus.classList.toggle('is-warning', isWarning);
 }
 
 async function copyManualCode() {
-  const value = el.boothManualCode.textContent;
-  if (!value) {
+  await copyValue(el.boothManualCode.textContent, el.boothCopy);
+}
+
+async function copyValue(value, button) {
+  if (!value || !button) {
     return;
   }
 
@@ -820,18 +1150,116 @@ async function copyManualCode() {
     copied = copyFallback(value);
   }
 
-  const label = el.boothCopy.querySelector('.copy-button__label');
-  const original = el.boothCopy.dataset.copyLabel || label.textContent;
-  el.boothCopy.dataset.copyLabel = original;
+  const label = button.querySelector('.copy-button__label') || button;
+  const original = button.dataset.copyLabel || label.textContent;
+  button.dataset.copyLabel = original;
   label.textContent = copied ? 'Copied' : 'Copy failed';
-  el.boothCopy.classList.toggle('is-copied', copied);
-  el.boothCopy.classList.toggle('is-copy-error', !copied);
+  button.classList.toggle('is-copied', copied);
+  button.classList.toggle('is-copy-error', !copied);
 
   window.clearTimeout(state.copyTimer);
   state.copyTimer = window.setTimeout(() => {
-    label.textContent = el.boothCopy.dataset.copyLabel || original;
-    el.boothCopy.classList.remove('is-copied', 'is-copy-error');
+    label.textContent = button.dataset.copyLabel || original;
+    button.classList.remove('is-copied', 'is-copy-error');
   }, 1600);
+}
+
+async function makeBoothCardDataUrl(card, qrSrc) {
+  if (!card || !qrSrc) {
+    return '';
+  }
+
+  const image = new Image();
+  image.src = qrSrc;
+
+  try {
+    await image.decode?.();
+  } catch {
+    return '';
+  }
+
+  const width = 640;
+  const height = 860;
+  const padding = 48;
+  const qrSize = width - padding * 2;
+  const qrY = padding;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+
+  if (!context) {
+    return '';
+  }
+
+  context.fillStyle = '#ffffff';
+  context.fillRect(0, 0, width, height);
+  context.strokeStyle = '#000000';
+  context.lineWidth = 6;
+  context.strokeRect(3, 3, width - 6, height - 6);
+  context.drawImage(image, padding, qrY, qrSize, qrSize);
+
+  const kicker = card.querySelector('.booth-card__kicker')?.textContent || '';
+  const booth = card.querySelector('.booth-card__foot strong')?.textContent || '';
+  const title = card.querySelector('.booth-card__foot span:not(.booth-card__code)')?.textContent || '';
+  const code = card.querySelector('.booth-card__code')?.textContent || '';
+  const maxWidth = width - padding * 2;
+  const textCenter = width / 2;
+  const textTop = qrY + qrSize;
+
+  context.textAlign = 'center';
+  context.textBaseline = 'alphabetic';
+  context.fillStyle = '#000000';
+  context.font = '700 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  context.fillText(kicker.toUpperCase(), textCenter, textTop + 36, maxWidth);
+  context.font = '700 42px Arial, Helvetica, sans-serif';
+  context.fillText(booth.toUpperCase(), textCenter, textTop + 90, maxWidth);
+  context.font = '700 17px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  context.fillText(title.toUpperCase(), textCenter, textTop + 120, maxWidth);
+  context.beginPath();
+  context.moveTo(padding, textTop + 144);
+  context.lineTo(width - padding, textTop + 144);
+  context.stroke();
+  context.font = '700 26px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+  context.fillText(code.toUpperCase(), textCenter, textTop + 184, maxWidth);
+
+  return canvas.toDataURL('image/png');
+}
+
+async function printBoothCard(card, label = 'booth QR') {
+  if (!card || !el.printBooth) {
+    return;
+  }
+
+  const clone = card.cloneNode(true);
+  clone.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+  const images = [...clone.querySelectorAll('img')];
+
+  await Promise.all(
+    images.map((image) =>
+      image.decode
+        ? image.decode().catch(() => {
+            // Printing can proceed even if the browser cannot decode the preview.
+          })
+        : Promise.resolve(),
+    ),
+  );
+
+  el.printBooth.replaceChildren(clone);
+  el.printBooth.hidden = false;
+  document.body.classList.add('is-printing-booth');
+
+  const cleanup = () => {
+    document.body.classList.remove('is-printing-booth');
+    el.printBooth.hidden = true;
+    el.printBooth.replaceChildren();
+    window.removeEventListener('afterprint', cleanup);
+    window.clearTimeout(state.printTimer);
+  };
+
+  state.printTimer = window.setTimeout(cleanup, 30000);
+  window.addEventListener('afterprint', cleanup, { once: true });
+  window.print();
 }
 
 function copyFallback(value) {

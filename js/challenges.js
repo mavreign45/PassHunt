@@ -1,5 +1,6 @@
 import { COMMON_ANSWERS } from './words.js';
 import { ZIP_WORDS } from './zip-words.js';
+import { createCrosswordPuzzle, crosswordSignature } from './crossword-core.js';
 
 const HISTORY_KEY = 'passhunt.challengeHistory.v1';
 
@@ -16,6 +17,21 @@ export function pickRandomWordle(booth, random = Math.random) {
   history[key] = answer;
   writeHistory(history);
   return answer;
+}
+
+export function pickCrosswordPuzzle(booth, random = Math.random) {
+  const key = `crossword:${booth}`;
+  const history = readHistory();
+  const previous = history[key];
+  let puzzle = createCrosswordPuzzle({ random });
+
+  for (let attempt = 0; attempt < 8 && crosswordSignature(puzzle) === previous; attempt += 1) {
+    puzzle = createCrosswordPuzzle({ random });
+  }
+
+  history[key] = crosswordSignature(puzzle);
+  writeHistory(history);
+  return puzzle;
 }
 
 export function pickZipChallenge(letters, booth, random = Math.random) {

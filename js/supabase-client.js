@@ -1,3 +1,5 @@
+const SUPABASE_VENDOR_URL = '/js/vendor/supabase.js?v=2.57.4';
+
 let configPromise = null;
 let client = null;
 let initResult = null;
@@ -25,6 +27,23 @@ async function loadConfig() {
   return configPromise;
 }
 
+async function ensureSupabaseLibrary() {
+  if (window.supabase?.createClient) {
+    return true;
+  }
+
+  await new Promise((resolve) => {
+    const script = document.createElement('script');
+    script.src = SUPABASE_VENDOR_URL;
+    script.async = true;
+    script.addEventListener('load', resolve, { once: true });
+    script.addEventListener('error', resolve, { once: true });
+    document.head.append(script);
+  });
+
+  return Boolean(window.supabase?.createClient);
+}
+
 export async function initializeSupabase() {
   if (initResult) {
     return initResult;
@@ -44,8 +63,10 @@ export async function initializeSupabase() {
         throw new Error('Supabase is not configured on this server.');
       }
 
-      if (!window.supabase?.createClient) {
-        throw new Error('The Supabase client could not be loaded.');
+      if (!(await ensureSupabaseLibrary())) {
+        throw new Error(
+          'The Supabase client could not be loaded. Redeploy with js/vendor/supabase.js or clear the Cloudflare cache.',
+        );
       }
 
       client = window.supabase.createClient(url, anonKey, {
@@ -100,16 +121,29 @@ export async function signUpManual({ name, email, password }) {
     throw new Error('Supabase is not ready.');
   }
 
-  const { data, error } = await client.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { name },
-    },
+  const response = await fetch('/api/auth/register', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, email, password }),
+  });
+  const payload = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(payload?.error || `Account creation failed (${response.status}).`);
+  }
+
+  if (!payload?.session?.access_token || !payload?.session?.refresh_token) {
+    throw new Error('Account created, but the session could not be started. Please log in.');
+  }
+
+  const { data, error } = await client.auth.setSession({
+    access_token: payload.session.access_token,
+    refresh_token: payload.session.refresh_token,
   });
 
   if (error) {
-    throw new Error(error.message || 'Account creation failed.');
+    throw new Error(error.message || 'Account created, but sign-in failed. Please log in.');
   }
 
   return data;
@@ -134,7 +168,7 @@ export async function signInWithGoogle() {
     throw new Error('Supabase is not ready.');
   }
 
-  const redirectTo = window.location.href.split('#')[0];
+  const redirectTo = window.location.origin;
   const { error } = await client.auth.signInWithOAuth({
     provider: 'google',
     options: { redirectTo },

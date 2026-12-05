@@ -8,7 +8,7 @@
       content="Pass Hunt — scan each booth, solve the challenge, collect the Pass Words, and reveal the true pass."
     />
     <meta name="theme-color" content="#f5f5f1" />
-    <title>Pass Hunt — The World Stage</title>
+    <title>Pass Hunt</title>
     <link rel="icon" href="assets/favicon.svg" type="image/svg+xml" />
     <link
       rel="preload"
@@ -18,6 +18,7 @@
       crossorigin
     />
     <link rel="stylesheet" href="css/styles.css" />
+    <link rel="stylesheet" href="css/lingo.css" />
     <script>
       (() => {
         document.documentElement.dataset.loading = 'true';
@@ -80,7 +81,7 @@
         }
       }, 9000);
     </script>
-    <script src="js/vendor/supabase.js"></script>
+    <script src="js/vendor/supabase.js?v=2.57.4"></script>
     <script type="module" src="js/main.js"></script>
     <noscript>
       <style>
@@ -128,6 +129,9 @@
       <symbol id="icon-upload" viewBox="0 0 24 24">
         <path d="M12 16V4m0 0L7 9m5-5 5 5M5 14v5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-5" />
       </symbol>
+      <symbol id="icon-download" viewBox="0 0 24 24">
+        <path d="M12 4v12m0 0 5-5m-5 5-5-5M5 20h14" />
+      </symbol>
       <symbol id="icon-keypad" viewBox="0 0 24 24">
         <rect x="3" y="3" width="18" height="18" rx="2" />
         <path d="M8 7h.01M12 7h.01M16 7h.01M8 12h.01M12 12h.01M16 12h.01M8 17h.01M12 17h.01M16 17h.01" />
@@ -160,6 +164,13 @@
       <symbol id="icon-pause" viewBox="0 0 24 24">
         <path d="M9 5v14M15 5v14" />
       </symbol>
+      <symbol id="icon-repeat" viewBox="0 0 24 24">
+        <path d="M17 2l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 22l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3" />
+      </symbol>
+      <symbol id="icon-next" viewBox="0 0 24 24">
+        <path d="m5 5 9 7-9 7V5Z" />
+        <path d="M18 5v14" />
+      </symbol>
       <symbol id="icon-print" viewBox="0 0 24 24">
         <path d="M6 9V3h12v6M6 18H4a1 1 0 0 1-1-1v-6a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-2" />
         <rect x="6" y="14" width="12" height="7" rx="1" />
@@ -179,11 +190,6 @@
     </svg>
 
     <div class="loader" id="loading-screen" role="status" aria-live="polite" aria-label="Loading Pass Hunt">
-      <header class="loader__bar">
-        <span class="loader__wordmark"><i></i> PASS HUNT</span>
-        <span class="loader__edition">UTHM / 2026</span>
-      </header>
-
       <div class="loader__center">
         <div class="loader__stamp" aria-hidden="true">
           <span class="loader__stamp-line"></span>
@@ -238,63 +244,74 @@
       >
         <header class="home-bar">
           <span class="wordmark"><span class="wordmark__mark"></span>PASS HUNT</span>
-          <div class="home-bar__actions">
+          <!-- From Uiverse.io by ubaidi10 - https://uiverse.io/ubaidi10/stupid-otter-100
+               MIT License, Copyright (c) vinodjangid07 (Vinod Jangid), ubaidi10 (UBAID UR REHMAN ASGHAR) -->
+          <div class="home-bar__actions menu-card">
             <label
-              class="lang-filter"
+              class="lang-filter menu-card__item menu-card__item--language"
               title="Language filter — English only for now"
             >
               <span class="visually-hidden">Language</span>
-              <select
-                id="language-filter"
-                disabled
-                aria-label="Language filter. English only. This is a placeholder."
-              >
-                <option selected>EN</option>
-              </select>
-              <svg class="icon lang-filter__chevron" aria-hidden="true">
-                <use href="#icon-chevron"></use>
-              </svg>
+              <span class="menu-card__icon">
+                <select
+                  id="language-filter"
+                  disabled
+                  aria-label="Language filter. English only. This is a placeholder."
+                >
+                  <option selected>EN</option>
+                </select>
+                <svg class="icon lang-filter__chevron" aria-hidden="true">
+                  <use href="#icon-chevron"></use>
+                </svg>
+              </span>
             </label>
             <button
-              class="icon-button settings-toggle"
+              class="settings-toggle menu-card__item menu-card__item--settings"
               type="button"
               data-action="open-settings"
               aria-label="Open settings"
             >
-              <svg class="icon"><use href="#icon-gear"></use></svg>
+              <span class="menu-card__icon">
+                <svg class="icon"><use href="#icon-gear"></use></svg>
+              </span>
             </button>
             <button
-              class="profile-button"
+              class="profile-button menu-card__item menu-card__item--profile"
               id="profile-button"
               type="button"
               data-action="open-profile"
               aria-label="Open your profile"
               hidden
             >
-              <span class="profile-button__initial" id="profile-button-initial">P</span>
-              <img class="profile-button__image" id="profile-button-image" alt="" hidden />
+              <span class="menu-card__icon menu-card__icon--profile">
+                <span class="profile-button__initial" id="profile-button-initial">P</span>
+                <img class="profile-button__image" id="profile-button-image" alt="" hidden />
+              </span>
             </button>
             <button
-              class="theme-switch"
+              class="theme-switch menu-card__item menu-card__item--theme"
               type="button"
               role="switch"
               data-action="toggle-theme"
               aria-label="Dark mode"
               aria-checked="false"
             >
-              <svg class="icon icon-sun" aria-hidden="true"><use href="#icon-sun"></use></svg>
-              <svg class="icon icon-moon" aria-hidden="true"><use href="#icon-moon"></use></svg>
-              <span class="theme-switch__thumb" aria-hidden="true"></span>
+              <span class="menu-card__icon">
+                <svg class="icon icon-sun" aria-hidden="true"><use href="#icon-sun"></use></svg>
+                <svg class="icon icon-moon" aria-hidden="true"><use href="#icon-moon"></use></svg>
+              </span>
             </button>
             <button
-              class="icon-button sound-toggle"
+              class="sound-toggle menu-card__item menu-card__item--sound"
               type="button"
               data-action="toggle-sound"
               aria-label="Turn music off"
               aria-pressed="true"
             >
-              <svg class="icon icon-sound-on"><use href="#icon-sound-on"></use></svg>
-              <svg class="icon icon-sound-off"><use href="#icon-sound-off"></use></svg>
+              <span class="menu-card__icon">
+                <svg class="icon icon-sound-on"><use href="#icon-sound-on"></use></svg>
+                <svg class="icon icon-sound-off"><use href="#icon-sound-off"></use></svg>
+              </span>
             </button>
           </div>
         </header>
@@ -303,7 +320,7 @@
           <div class="home-hero">
             <p class="eyebrow"><span class="live-dot"></span>EXPLORACE</p>
             <h1 class="hero-title" id="home-title"><span>PASS</span><span>HUNT</span></h1>
-            <p class="hero-copy">Scan the booth. Beat the game. Keep the Pass Word.</p>
+            <p class="hero-copy">Scan the QR. Enjoy the game. Find the pass.</p>
 
             <div class="home-actions">
               <button class="button button--primary button--hero" type="button" data-action="play">
@@ -346,29 +363,68 @@
               </div>
             </div>
 
-            <ol class="steps">
-              <li>
-                <span class="steps__num">01</span>
-                <div>
-                  <h2>Scan a booth</h2>
-                  <p>Point your camera at the booth QR.</p>
-                </div>
-              </li>
-              <li>
-                <span class="steps__num">02</span>
-                <div>
-                  <h2>Solve the booth</h2>
-                  <p>Crack a word, trace a Word Zip path, or solve a 9×9 Sudoku grid.</p>
-                </div>
-              </li>
-              <li>
-                <span class="steps__num">03</span>
-                <div>
-                  <h2>Keep the Pass Word</h2>
-                  <p>Each cleared booth gives a word for your final sentence.</p>
-                </div>
-              </li>
-            </ol>
+            <div class="game-guide" aria-labelledby="game-guide-title">
+              <div class="game-guide__head">
+                <h2 id="game-guide-title">Game guide</h2>
+                <span>Tap for rules</span>
+              </div>
+              <div class="game-guide__table">
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="wordle"
+                >
+                  <span class="game-guide__name">Wordle</span>
+                  <span class="game-guide__desc">Guess the five-letter word.</span>
+                </button>
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="zip"
+                >
+                  <span class="game-guide__name">Word Zip</span>
+                  <span class="game-guide__desc">Trace one path through every cell.</span>
+                </button>
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="sudoku"
+                >
+                  <span class="game-guide__name">Sudoku</span>
+                  <span class="game-guide__desc">Fill every row, column, and 3×3 box.</span>
+                </button>
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="clownfish"
+                >
+                  <span class="game-guide__name">Clownfish Run</span>
+                  <span class="game-guide__desc">Dive to five points. Misses float you up.</span>
+                </button>
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="lingo"
+                >
+                  <span class="game-guide__name">Lingo Run</span>
+                  <span class="game-guide__desc">Ten questions. One wrong answer ends it.</span>
+                </button>
+                <button
+                  class="game-guide__row"
+                  type="button"
+                  data-action="open-help"
+                  data-help-game="crossword"
+                >
+                  <span class="game-guide__name">Crossword</span>
+                  <span class="game-guide__desc">Read the clues. Fill the interlocking grid.</span>
+                </button>
+              </div>
+            </div>
           </aside>
         </main>
 
@@ -384,8 +440,16 @@
         <footer class="home-foot">
           <span class="home-foot__note">EST. 2026 · WORLD STAGE</span>
           <nav class="home-foot__nav" aria-label="More">
-            <button type="button" data-action="open-help">How it works</button>
-            <button type="button" data-action="open-pass">Your pass</button>
+            <!--<button type="button" data-action="open-help">How it works</button>
+            <button type="button" data-action="open-pass">Your pass</button>-->
+            <a
+              class="footer"
+              href="https://mavsolutions.com.my"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Developed by Mav Solutions
+            </a>
           </nav>
         </footer>
       </section>
@@ -422,9 +486,9 @@
 
         <main class="scan">
           <div class="scan__head">
-            <p class="eyebrow">STEP 01 — SCAN</p>
+            <p class="eyebrow">#1 SCAN</p>
             <h1>Point at the booth QR</h1>
-            <p>Line the code up inside the frame. It opens the next stage automatically.</p>
+            <p>Line the code up inside the frame. It opens the games automatically.</p>
           </div>
 
           <div class="scanner" id="scanner" data-scanner-state="idle">
@@ -463,7 +527,7 @@
             </button>
             <button class="button button--secondary" type="button" data-action="enter-code">
               <svg class="icon"><use href="#icon-keypad"></use></svg>
-              Enter booth code
+              Enter a code
             </button>
             <input
               class="visually-hidden"
@@ -631,6 +695,259 @@
               Select a cell, then choose 1–9.
             </p>
           </section>
+
+          <section
+            class="clownfish-stage"
+            id="clownfish-stage"
+            aria-labelledby="clownfish-title"
+            hidden
+          >
+            <div class="clownfish-head">
+              <p class="eyebrow">CLOWNFISH RUN</p>
+              <h2 id="clownfish-title">Dive to five</h2>
+              <p>
+                Answer one-word questions. Every correct answer takes you deeper. A miss or
+                timeout floats you up — but the first question is free.
+              </p>
+            </div>
+
+            <div class="clownfish-layout">
+              <div class="clownfish-water" id="clownfish-water" data-zone="0" aria-hidden="true">
+                <img class="clownfish-bg" src="assets/backgrounds/underwater.webp" alt="" aria-hidden="true" decoding="async" />
+                <canvas class="clownfish-canvas" data-scene-canvas></canvas>
+
+                <div class="clownfish-hud clownfish-hud--top">
+                  <span class="clownfish-hud__label">SURFACE</span>
+                </div>
+
+                <div class="clownfish-gauge">
+                  <span class="clownfish-gauge__track">
+                    <span class="clownfish-gauge__marker" data-scene-marker></span>
+                  </span>
+                  <span class="clownfish-gauge__ticks">
+                    <i style="--t: 0">0</i>
+                    <i style="--t: 0.2">10</i>
+                    <i style="--t: 0.4">20</i>
+                    <i style="--t: 0.6">30</i>
+                    <i style="--t: 0.8">40</i>
+                    <i style="--t: 1">50</i>
+                  </span>
+                </div>
+
+                <div class="clownfish-fish" id="clownfish-fish" data-scene-fish data-mood="calm">
+                  <div class="clownfish-fish__sprite" data-scene-sprite role="img" aria-label="Fishie the clownfish"></div>
+                </div>
+
+                <div class="clownfish-hud clownfish-hud--foot">
+                  <div class="clownfish-hud__block">
+                    <span class="clownfish-hud__label">DEPTH</span>
+                    <strong id="clownfish-depth">0 m</strong>
+                  </div>
+                  <span class="clownfish-hud__zone" id="clownfish-zone">THE REEF</span>
+                </div>
+              </div>
+
+              <div class="clownfish-panel">
+                <div class="clownfish-score">
+                  <span class="clownfish-score__label">POINTS</span>
+                  <div class="clownfish-pips" aria-hidden="true">
+                    <span data-clownfish-pip></span>
+                    <span data-clownfish-pip></span>
+                    <span data-clownfish-pip></span>
+                    <span data-clownfish-pip></span>
+                    <span data-clownfish-pip></span>
+                  </div>
+                  <strong id="clownfish-points">0 / 5</strong>
+                </div>
+
+                <div
+                  class="clownfish-timer"
+                  id="clownfish-timer"
+                  role="progressbar"
+                  aria-label="Time left for this question"
+                  aria-valuemin="0"
+                  aria-valuemax="15"
+                  aria-valuenow="15"
+                >
+                  <span id="clownfish-timer-bar"></span>
+                </div>
+
+                <div class="clownfish-question-meta">
+                  <span id="clownfish-question-number">QUESTION 1</span>
+                  <span id="clownfish-timer-label">15s</span>
+                </div>
+
+                <p class="clownfish-question" id="clownfish-question">Ready?</p>
+
+                <form class="clownfish-form" id="clownfish-form" novalidate>
+                  <label class="clownfish-form__label" for="clownfish-answer">
+                    ONE WORD
+                  </label>
+                  <div class="clownfish-form__row">
+                    <input
+                      id="clownfish-answer"
+                      maxlength="32"
+                      placeholder="Type your answer"
+                      autocomplete="off"
+                      autocapitalize="none"
+                      spellcheck="false"
+                      enterkeyhint="go"
+                    />
+                    <button
+                      class="button button--primary"
+                      id="clownfish-submit"
+                      type="submit"
+                      disabled
+                    >
+                      Dive
+                    </button>
+                  </div>
+                </form>
+
+                <p
+                  class="clownfish-message"
+                  id="clownfish-message"
+                  role="status"
+                  aria-live="polite"
+                >
+                  One word answers. Five points to clear the run.
+                </p>
+                <p class="clownfish-rule" id="clownfish-rule">
+                  A miss keeps you at the reef. The first question is free.
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section
+            class="lingo-stage"
+            id="lingo-stage"
+            aria-labelledby="lingo-title"
+            hidden
+          >
+            <div class="lingo-head">
+              <p class="eyebrow">LINGO RUN</p>
+              <h2 id="lingo-title">Ten in a row</h2>
+              <p>
+                Answer all ten language questions correctly. One wrong answer ends the run.
+                There is no timer, so take your time.
+              </p>
+            </div>
+
+            <div
+              class="lingo-progress"
+              id="lingo-progress"
+              role="progressbar"
+              aria-label="Correct answers"
+              aria-valuemin="0"
+              aria-valuemax="10"
+              aria-valuenow="0"
+            >
+              <span class="lingo-progress__bar" id="lingo-progress-bar"></span>
+            </div>
+
+            <div class="lingo-meta">
+              <span id="lingo-round">ROUND 1 OF 10</span>
+              <span id="lingo-category">VOCABULARY</span>
+              <span id="lingo-score">0 / 10</span>
+            </div>
+
+            <div class="lingo-pips" aria-hidden="true">
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+              <span data-lingo-pip></span>
+            </div>
+
+            <div class="lingo-card">
+              <p class="lingo-prompt" id="lingo-prompt">Ready?</p>
+              <div
+                class="lingo-choices"
+                id="lingo-choices"
+                role="group"
+                aria-label="Answer choices"
+              ></div>
+              <p class="lingo-feedback" id="lingo-feedback" role="status" aria-live="polite">
+                Choose one answer. There is no timer.
+              </p>
+            </div>
+          </section>
+
+          <section
+            class="crossword-stage"
+            id="crossword-stage"
+            aria-labelledby="crossword-title"
+            hidden
+          >
+            <div class="crossword-head">
+              <p class="eyebrow">CROSSWORD</p>
+              <h2 id="crossword-title">Read the clues</h2>
+              <p>
+                Every answer crosses another. Tap a clue or a square, then type. Wrong letters
+                turn red when the grid is full.
+              </p>
+            </div>
+
+            <div class="crossword-layout">
+              <div class="crossword-board-wrap">
+                <div
+                  class="crossword-board"
+                  id="crossword-board"
+                  role="grid"
+                  aria-label="Crossword grid. Use arrow keys to move, letters to fill, Backspace to clear, and Enter to switch direction."
+                  tabindex="0"
+                ></div>
+              </div>
+
+              <div class="crossword-side">
+                <div class="crossword-meta">
+                  <span id="crossword-progress">0 / 0 squares</span>
+                  <span id="crossword-mistakes">0 mistakes</span>
+                </div>
+
+                <button
+                  class="crossword-active-clue"
+                  id="crossword-active-clue"
+                  type="button"
+                  aria-label="Current clue. Activate to switch between across and down."
+                >
+                  <span class="crossword-active-clue__number" id="crossword-active-number">—</span>
+                  <span class="crossword-active-clue__body">
+                    <span class="crossword-active-clue__meta" id="crossword-active-meta">
+                      CROSSWORD
+                    </span>
+                    <span class="crossword-active-clue__text" id="crossword-active-text">
+                      Tap a clue or a square to begin.
+                    </span>
+                  </span>
+                </button>
+
+                <div
+                  class="crossword-keyboard"
+                  id="crossword-keyboard"
+                  role="group"
+                  aria-label="Letter keyboard"
+                ></div>
+
+                <div class="crossword-clues" id="crossword-clues"></div>
+
+                <p
+                  class="crossword-message"
+                  id="crossword-message"
+                  role="status"
+                  aria-live="polite"
+                >
+                  Tap a clue or a square, then type your answer.
+                </p>
+              </div>
+            </div>
+          </section>
         </main>
       </section>
 
@@ -670,7 +987,10 @@
           <div class="pass__head">
             <p class="eyebrow">END OF THE HUNT</p>
             <h1>Present the true pass</h1>
-            <p>Every booth you clear adds a Pass Word. Keep them together to write the final sentence.</p>
+            <p>
+              Every booth you clear adds a Pass Word. Collect all five, build the sentence,
+              and claim your certificate.
+            </p>
           </div>
 
           <div class="pass-ticket" id="pass-ticket" hidden>
@@ -708,9 +1028,9 @@
             hidden
           >
             <p class="eyebrow">FINAL CHECK</p>
-            <h2 id="pass-sentence-title">Write the five-word sentence</h2>
+            <h2 id="pass-sentence-title">Build the five-word sentence</h2>
             <p class="pass-sentence__copy">
-              Use the Pass Words from your cleared booths. Word order and punctuation do not
+              Use all five Pass Words from your cleared booths. Word order and punctuation do not
               matter.
             </p>
             <div class="pass-sentence__words" id="pass-sentence-words"></div>
@@ -723,12 +1043,13 @@
                 maxlength="160"
                 autocomplete="off"
                 spellcheck="true"
-                placeholder="Write the words here"
-                aria-describedby="pass-sentence-error"
+                placeholder="Write all five words here"
+                aria-describedby="pass-sentence-count pass-sentence-error"
               ></textarea>
+              <p class="pass-sentence__count" id="pass-sentence-count">0 of 5 words</p>
               <p class="word-form__error" id="pass-sentence-error" role="alert"></p>
               <button class="button button--primary" id="pass-sentence-submit" type="submit">
-                Check sentence
+                Submit sentence
               </button>
             </form>
             <p
@@ -737,6 +1058,28 @@
               role="status"
               aria-live="polite"
             ></p>
+            <div class="pass-certificate" id="pass-certificate" hidden>
+              <p class="eyebrow">CERTIFICATE OF COMPLETION</p>
+              <h3>Your pass is certified</h3>
+              <p class="pass-certificate__copy" id="pass-certificate-copy"></p>
+              <div class="pass-certificate__frame">
+                <canvas
+                  id="pass-certificate-canvas"
+                  width="1600"
+                  height="1131"
+                  role="img"
+                  aria-label="Pass Hunt completion certificate"
+                ></canvas>
+              </div>
+              <button
+                class="button button--primary"
+                type="button"
+                data-action="download-certificate"
+              >
+                <svg class="icon"><use href="#icon-download"></use></svg>
+                Download certificate
+              </button>
+            </div>
           </section>
 
           <div class="pass-empty" id="pass-empty">
@@ -771,85 +1114,212 @@
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
       <div class="modal__body">
-        <p class="eyebrow">THE RULES</p>
-        <h2 class="modal__title" id="help-title">Hunt the word.<br />Keep the words.</h2>
-        <p class="modal__lead">
-          Each booth has a word challenge. Scan in, solve it, and take the Pass Word with
-          you.
+        <p class="eyebrow" id="help-kicker">THE RULES</p>
+        <h2 class="modal__title" id="help-title">Find the words. Lets play.</h2>
+        <p class="modal__lead" id="help-lead">
+          Scan in, solve the challenge, and collect a Pass Word.
         </p>
 
-        <ol class="help-steps">
-          <li><span>01</span><p>Scan the booth QR with the in-app camera.</p></li>
-          <li>
-            <span>02</span>
-            <p>Crack a word, trace a Word Zip path, or solve a 9×9 Sudoku grid.</p>
-          </li>
-          <li><span>03</span><p>Clear the booth to reveal one word of your final sentence.</p></li>
-          <li><span>04</span><p>Collect five Pass Words, then write the sentence on your pass.</p></li>
-        </ol>
+        <div data-help-panel="general">
+          <ol class="help-steps">
+            <li><span>01</span><p>Scan the booth QR with the in-app camera.</p></li>
+            <li>
+              <span>02</span>
+              <p>
+                Crack a word, trace a Word Zip path, solve a 3×3 Sudoku grid, dive to five
+                in Clownfish Run, answer ten in a row in Lingo Run, or finish a fresh
+                crossword grid.
+              </p>
+            </li>
+            <li><span>03</span><p>Clear the booth to reveal one word of your final sentence.</p></li>
+            <li><span>04</span><p>Collect five Pass Words, build the sentence, and download your certificate.</p></li>
+          </ol>
 
-        <h3 class="help__subhead">Reading the board</h3>
-        <div class="example">
-          <div
-            class="example__row"
-            role="img"
-            aria-label="W is in the word and in the correct spot"
-          >
-            <span class="example__tile" data-state="correct">W</span>
-            <span class="example__tile">E</span>
-            <span class="example__tile">A</span>
-            <span class="example__tile">R</span>
-            <span class="example__tile">Y</span>
-          </div>
-          <p><strong>Green</strong> means the letter is in the right spot.</p>
-        </div>
-        <div class="example">
-          <div
-            class="example__row"
-            role="img"
-            aria-label="I is in the word but in the wrong spot"
-          >
-            <span class="example__tile">P</span>
-            <span class="example__tile" data-state="present">I</span>
-            <span class="example__tile">L</span>
-            <span class="example__tile">L</span>
-            <span class="example__tile">S</span>
-          </div>
-          <p><strong>Yellow</strong> means the letter is in the word, but in another spot.</p>
-        </div>
-        <div class="example">
-          <div
-            class="example__row"
-            role="img"
-            aria-label="U is not in the word in any spot"
-          >
-            <span class="example__tile">V</span>
-            <span class="example__tile">A</span>
-            <span class="example__tile">G</span>
-            <span class="example__tile" data-state="absent">U</span>
-            <span class="example__tile">E</span>
-          </div>
-          <p><strong>Grey</strong> means the letter is not in the word.</p>
+          <p class="help__note">
+            Pass Words are saved to your account and cached on this device. Open “Your
+            pass” at any time to see what you’ve collected, then build your five-word
+            sentence for the final gate and claim your certificate.
+          </p>
         </div>
 
-        <h3 class="help__subhead">Word Zip booths</h3>
-        <p class="help__note">
-          Start at the green checkpoint and fill every cell with one path. The letters you
-          cross at the checkpoints must spell an English word.
-        </p>
+        <div data-help-panel="wordle" hidden>
+          <h3 class="help__subhead">Reading the board</h3>
+          <div class="example">
+            <div
+              class="example__row"
+              role="img"
+              aria-label="W is in the word and in the correct spot"
+            >
+              <span class="example__tile" data-state="correct">W</span>
+              <span class="example__tile">E</span>
+              <span class="example__tile">A</span>
+              <span class="example__tile">R</span>
+              <span class="example__tile">Y</span>
+            </div>
+            <p><strong>Green</strong> means the letter is in the right spot.</p>
+          </div>
+          <div class="example">
+            <div
+              class="example__row"
+              role="img"
+              aria-label="I is in the word but in the wrong spot"
+            >
+              <span class="example__tile">P</span>
+              <span class="example__tile" data-state="present">I</span>
+              <span class="example__tile">L</span>
+              <span class="example__tile">L</span>
+              <span class="example__tile">S</span>
+            </div>
+            <p><strong>Yellow</strong> means the letter is in the word, but in another spot.</p>
+          </div>
+          <div class="example">
+            <div
+              class="example__row"
+              role="img"
+              aria-label="U is not in the word in any spot"
+            >
+              <span class="example__tile">V</span>
+              <span class="example__tile">A</span>
+              <span class="example__tile">G</span>
+              <span class="example__tile" data-state="absent">U</span>
+              <span class="example__tile">E</span>
+            </div>
+            <p><strong>Grey</strong> means the letter is not in the word.</p>
+          </div>
 
-        <h3 class="help__subhead">Sudoku booths</h3>
-        <p class="help__note">
-          Fill every row, column, and 3×3 box with the digits 1–9 exactly once. Select a
-          cell and choose a number. Wrong placements are marked in red, so keep correcting
-          until the grid is complete. Every run gets a fresh easy grid.
-        </p>
+          <p class="help__note">
+            There is no guess limit. Keep trying until you find the five-letter word.
+          </p>
+        </div>
 
-        <p class="help__note">
-          Pass Words are saved to your account and cached on this device. Open “Your pass”
-          at any time to see what you’ve collected, then write your five-word sentence for
-          the final gate.
-        </p>
+        <div data-help-panel="zip" hidden>
+          <h3 class="help__subhead">How Word Zip works</h3>
+          <div class="help-visual">
+            <div class="help-zip-grid" aria-hidden="true">
+              <span class="help-zip-cell is-start"><small>1</small><strong>C</strong></span>
+              <span class="help-zip-cell"><small>2</small><strong>A</strong></span>
+              <span class="help-zip-cell"><small>3</small><strong>T</strong></span>
+              <span class="help-zip-cell"><small>8</small></span>
+              <span class="help-zip-cell"><small>9</small></span>
+              <span class="help-zip-cell"><small>4</small></span>
+              <span class="help-zip-cell"><small>7</small></span>
+              <span class="help-zip-cell"><small>6</small></span>
+              <span class="help-zip-cell"><small>5</small></span>
+            </div>
+            <p class="help-visual__caption">
+              Start at <strong>1</strong> and follow the path to <strong>9</strong>. The
+              checkpoint letters spell <strong>CAT</strong>. A real booth uses a 5×5 grid
+              with 5–7 checkpoint letters.
+            </p>
+          </div>
+          <p class="help__note">
+            Fill every cell exactly once with one continuous path. The checkpoint letters,
+            in path order, must spell an English word. Use Hint for the category, then the
+            beginning of the word, then the full word.
+          </p>
+        </div>
+
+        <div data-help-panel="sudoku" hidden>
+          <h3 class="help__subhead">How Sudoku works</h3>
+          <div class="help-visual">
+            <div
+              class="help-sudoku-grid"
+              data-help-sudoku-grid
+              role="img"
+              aria-label="Example 9 by 9 Sudoku grid with one 3 by 3 box highlighted"
+            ></div>
+            <p class="help-visual__caption">
+              Every row, column, and highlighted <strong>3×3 box</strong> must contain the
+              digits <strong>1–9</strong> exactly once. Only repeated numbers are marked:
+              if a digit already exists in that row, column, or box, the conflicting cell
+              turns red so you can correct it.
+            </p>
+          </div>
+          <p class="help__note">
+            Select a cell, then choose a number or press 1–9. Every run gets a fresh easy
+            3×3 grid. Keep correcting until every row, column, and box is complete.
+          </p>
+        </div>
+
+        <div data-help-panel="clownfish" hidden>
+          <h3 class="help__subhead">How Clownfish Run works</h3>
+          <div class="help-visual">
+            <div class="help-clownfish-track" aria-hidden="true">
+              <span class="clownfish-pips clownfish-pips--help">
+                <span class="is-filled"></span>
+                <span class="is-filled"></span>
+                <span></span>
+                <span></span>
+                <span></span>
+              </span>
+              <span class="help-clownfish-track__fish">🐠</span>
+            </div>
+            <p class="help-visual__caption">
+              Each correct answer earns <strong>1 point</strong> and takes the clownfish
+              deeper. A miss or timeout floats it up <strong>1 point</strong>.
+            </p>
+          </div>
+          <p class="help__note">
+            The first question is free. Reach <strong>5 points</strong> to clear the run. If
+            the current pushes you back to the surface, you restart at the reef with 0
+            points and keep answering. Every answer is one word.
+          </p>
+        </div>
+
+        <div data-help-panel="lingo" hidden>
+          <h3 class="help__subhead">How Lingo Run works</h3>
+          <div class="help-visual">
+            <div class="lingo-pips" aria-hidden="true">
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span class="is-filled"></span>
+              <span></span>
+              <span></span>
+              <span></span>
+            </div>
+            <p class="help-visual__caption">
+              Answer <strong>10</strong> language questions correctly in a row. There is no
+              timer, so you can think about every choice.
+            </p>
+          </div>
+          <p class="help__note">
+            One wrong answer ends the run immediately. Retry from question 1 with a fresh
+            set of questions. Clear all 10 to reveal your Pass Word.
+          </p>
+        </div>
+
+        <div data-help-panel="crossword" hidden>
+          <h3 class="help__subhead">How Crossword works</h3>
+          <div class="help-visual">
+            <div class="help-crossword-demo" aria-hidden="true">
+              <span class="help-crossword-cell"><small>1</small>C</span>
+              <span class="help-crossword-cell">A</span>
+              <span class="help-crossword-cell"><small>2</small>T</span>
+              <span class="help-crossword-cell">A</span>
+              <span class="help-crossword-cell is-blocked"></span>
+              <span class="help-crossword-cell">O</span>
+              <span class="help-crossword-cell">R</span>
+              <span class="help-crossword-cell is-blocked"></span>
+              <span class="help-crossword-cell">W</span>
+            </div>
+            <p class="help-visual__caption">
+              Answers share letters where they cross. Here <strong>CAT</strong> runs across,
+              <strong>CAR</strong> runs down, and <strong>TOW</strong> runs down on the right.
+            </p>
+          </div>
+          <p class="help__note">
+            Every run builds a fresh five-answer grid from a bank of trivia and riddles. Tap a
+            clue or square, then use the letter keyboard. Enter switches between across and
+            down when a square belongs to both. A correct word locks in green straight away,
+            so you always know which answers are safe. When the grid is full it checks your
+            answers: wrong letters turn red, and the run continues until every square is
+            correct.
+          </p>
+        </div>
       </div>
     </dialog>
 
@@ -863,9 +1333,8 @@
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
       <div class="modal__body">
-        <p class="eyebrow">MAKE IT YOURS</p>
         <h2 class="modal__title" id="settings-title">Settings</h2>
-        <p class="modal__lead">Adjust the hunt to your taste. Every choice saves on this device.</p>
+        <p class="modal__lead">Adjust to your taste.</p>
 
         <div class="settings">
           <section class="settings__group" aria-labelledby="setting-color">
@@ -983,7 +1452,7 @@
           <section class="settings__group" aria-labelledby="setting-music">
             <div class="settings__head">
               <h3 id="setting-music">Music</h3>
-              <span class="settings__hint">Loops while you play</span>
+              <span class="settings__hint">Shuffle · loop · next</span>
             </div>
 
             <div class="music-player" id="music-player" data-playing="false">
@@ -995,27 +1464,47 @@
               </div>
               <div class="music-player__body">
                 <span class="music-player__eyebrow">SELECTED TRACK</span>
-                <strong class="music-player__name" id="music-file-name">Megalovania.mp3</strong>
+                <strong class="music-player__name" id="music-file-name">Megalovania</strong>
                 <span class="music-player__status">
                   <span class="music-player__eq" aria-hidden="true"><i></i><i></i><i></i></span>
                   <span id="music-status">PAUSED</span>
                 </span>
               </div>
-              <button
-                class="music-player__toggle"
-                id="music-preview-toggle"
-                type="button"
-                data-action="toggle-music-preview"
-                aria-label="Play music"
-                aria-pressed="false"
-              >
-                <svg class="icon icon-play"><use href="#icon-play"></use></svg>
-                <svg class="icon icon-pause"><use href="#icon-pause"></use></svg>
-              </button>
+              <div class="music-player__controls">
+                <button
+                  class="music-player__mini"
+                  id="music-loop"
+                  type="button"
+                  aria-label="Loop current track"
+                  aria-pressed="true"
+                  title="Loop on"
+                >
+                  <svg class="icon"><use href="#icon-repeat"></use></svg>
+                </button>
+                <button
+                  class="music-player__mini"
+                  id="music-next"
+                  type="button"
+                  aria-label="Next track"
+                  title="Next track"
+                >
+                  <svg class="icon"><use href="#icon-next"></use></svg>
+                </button>
+                <button
+                  class="music-player__toggle"
+                  id="music-preview-toggle"
+                  type="button"
+                  data-action="toggle-music-preview"
+                  aria-label="Play music"
+                  aria-pressed="false"
+                >
+                  <svg class="icon icon-play"><use href="#icon-play"></use></svg>
+                  <svg class="icon icon-pause"><use href="#icon-pause"></use></svg>
+                </button>
+              </div>
             </div>
 
             <label class="settings__field" for="music-track">
-              <span class="settings__label">Choose track</span>
               <select class="settings__select" id="music-track">
                 <option value="">Loading tracks…</option>
               </select>
@@ -1105,13 +1594,10 @@
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
       <form class="word-form" id="code-form" novalidate>
-        <p class="eyebrow">MANUAL CHECK-IN</p>
-        <h2 class="modal__title" id="code-title">Enter booth code</h2>
+        <p class="eyebrow">MANUAL MODE</p>
+        <h2 class="modal__title" id="code-title">Enter  code</h2>
         <p class="word-form__copy">
-          Type the code printed under the booth QR, for example <strong>W1-W</strong> for
-          Wordle, <strong>W2-Z6</strong> for a six-letter Word Zip booth, or
-          <strong>W3-S</strong> for Sudoku. Legacy fixed codes such as
-          <strong>W1-CRANE</strong> also work.
+          Type the code printed under the booth QR, or the booth ID.
         </p>
         <label class="word-form__label" for="booth-code-input">Booth code</label>
         <input
@@ -1123,7 +1609,7 @@
           autocapitalize="characters"
           spellcheck="false"
           maxlength="32"
-          placeholder="W1-W / W2-Z6 / W3-S"
+          placeholder="Enter code"
           aria-describedby="code-error"
         />
         <p class="word-form__error" id="code-error" role="alert"></p>
@@ -1265,9 +1751,7 @@
         </form>
 
         <p class="auth__privacy">
-          Your account stores the details needed to run Pass Hunt — name, email, profile
-          photo, Pass phrase, and game progress — on the event server. It is not sold or
-          shared, and will be removed when the event is scrapped.
+            Don't worry, I'll not be collecting your data and selling them outside or for any nefarious purposes. This project will be scrapped at the end of this event.
         </p>
       </div>
     </dialog>
@@ -1282,9 +1766,8 @@
         <svg class="icon"><use href="#icon-x"></use></svg>
       </button>
       <div class="profile-card">
-        <p class="eyebrow">YOUR PROFILE</p>
-        <h2 class="modal__title" id="profile-title">Hunter profile</h2>
-        <p class="profile-card__copy">This is how you appear on the host dashboard.</p>
+        <h2 class="modal__title" id="profile-title">Your profile</h2>
+        <p class="profile-card__copy">This is how you appear.</p>
 
         <div class="profile-avatar" id="profile-avatar">
           <span class="profile-avatar__initial" id="profile-avatar-initial">P</span>
@@ -1316,7 +1799,10 @@
             tabindex="-1"
             aria-hidden="true"
           />
-          <button class="button button--danger" id="profile-logout" type="button">
+          <button class="button button--danger" id="profile-reset" type="button">
+            Start fresh
+          </button>
+          <button class="button button--secondary" id="profile-logout" type="button">
             Log out
           </button>
         </div>
@@ -1392,6 +1878,32 @@
         </button>
         <button class="button button--secondary" id="leave-cancel" type="button">
           Keep playing
+        </button>
+      </div>
+    </dialog>
+
+    <dialog
+      class="modal modal--compact"
+      id="reset-dialog"
+      aria-labelledby="reset-title"
+      tabindex="-1"
+    >
+      <button class="modal__close" type="button" data-close-modal aria-label="Close">
+        <svg class="icon"><use href="#icon-x"></use></svg>
+      </button>
+      <div class="confirm">
+        <p class="eyebrow">START FRESH</p>
+        <h2 class="modal__title" id="reset-title">Delete your Pass Words?</h2>
+        <p class="confirm__copy">
+          This removes every booth clear and Pass Word from your account and creates a new
+          Pass sentence. Your profile, picture, and login stay the same. This cannot be undone.
+        </p>
+        <p class="word-form__error" id="reset-status" role="alert"></p>
+        <button class="button button--danger" id="reset-confirm" type="button">
+          Delete my progress
+        </button>
+        <button class="button button--secondary" id="reset-cancel" type="button">
+          Keep my progress
         </button>
       </div>
     </dialog>

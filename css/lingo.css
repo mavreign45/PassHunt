@@ -1,0 +1,309 @@
+/* ---------- Lingo Run ---------- */
+
+.lingo-stage {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 0;
+  gap: 14px;
+  padding: 4px 18px 10px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.lingo-head {
+  width: min(100%, 620px);
+  text-align: center;
+}
+
+.lingo-head h2 {
+  margin: 6px 0 7px;
+  font-size: calc(clamp(24px, 4vw, 32px) * var(--text-scale, 1));
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.lingo-head > p:last-child {
+  color: var(--text-muted);
+  font-size: calc(12px * var(--text-scale, 1));
+  line-height: 1.5;
+}
+
+.lingo-progress {
+  position: relative;
+  width: min(100%, 620px);
+  height: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--surface-2);
+}
+
+.lingo-progress__bar {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--correct);
+  transition: width 280ms ease;
+}
+
+.lingo-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: min(100%, 620px);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.lingo-meta span:nth-child(2) {
+  flex: 1;
+  text-align: center;
+}
+
+.lingo-pips {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 5px;
+  width: min(100%, 620px);
+}
+
+.lingo-pips span {
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--line);
+  transition:
+    background-color 180ms ease,
+    transform 180ms ease;
+}
+
+.lingo-pips span.is-filled {
+  background: var(--correct);
+  transform: scaleY(1.4);
+}
+
+.lingo-card {
+  position: relative;
+  width: min(100%, 620px);
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.lingo-card::before {
+  content: '';
+  position: absolute;
+  inset: -1px -1px auto;
+  height: 5px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: linear-gradient(90deg, var(--correct), var(--present));
+}
+
+.lingo-prompt {
+  margin: 2px 0 20px;
+  font-size: calc(clamp(21px, 3.2vw, 30px) * var(--text-scale, 1));
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.lingo-choices {
+  display: grid;
+  gap: 10px;
+}
+
+.lingo-choice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text-strong);
+  font-family: inherit;
+  font-size: calc(15px * var(--text-scale, 1));
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: left;
+  cursor: pointer;
+  appearance: none;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease,
+    transform 120ms ease;
+}
+
+.lingo-choice:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  transform: translateY(-1px);
+}
+
+.lingo-choice:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--correct) 38%, transparent);
+  border-color: var(--correct);
+}
+
+.lingo-choice:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.lingo-choice__key {
+  display: grid;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.lingo-choice__label {
+  flex: 1;
+  min-width: 0;
+}
+
+.lingo-choice.is-correct {
+  border-color: var(--correct);
+  background: var(--correct);
+  color: var(--correct-text);
+  animation: lingo-pop 220ms ease both;
+}
+
+.lingo-choice.is-correct .lingo-choice__key {
+  border-color: color-mix(in srgb, var(--correct-text) 42%, transparent);
+  color: var(--correct-text);
+}
+
+.lingo-choice.is-wrong {
+  border-color: var(--danger);
+  background: var(--danger-surface);
+  color: var(--danger);
+  animation: lingo-shake 260ms ease both;
+}
+
+.lingo-choice.is-wrong .lingo-choice__key {
+  border-color: currentColor;
+  color: currentColor;
+}
+
+.lingo-feedback {
+  min-height: 20px;
+  margin: 16px 0 0;
+  color: var(--text-muted);
+  font-size: calc(12px * var(--text-scale, 1));
+  font-weight: 700;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.lingo-feedback[data-state='correct'] {
+  color: var(--correct);
+}
+
+.lingo-feedback[data-state='wrong'] {
+  color: var(--danger);
+}
+
+.lingo-stage.is-failed .lingo-card {
+  border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
+}
+
+.lingo-stage.is-won .lingo-card {
+  border-color: color-mix(in srgb, var(--correct) 55%, var(--line));
+}
+
+.lingo-stage.is-won .lingo-progress__bar,
+.lingo-stage.is-won .lingo-pips span.is-filled {
+  background: var(--correct);
+}
+
+@keyframes lingo-pop {
+  0% {
+    transform: scale(0.985);
+  }
+  60% {
+    transform: scale(1.012);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+@keyframes lingo-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-4px);
+  }
+  55% {
+    transform: translateX(4px);
+  }
+  80% {
+    transform: translateX(-2px);
+  }
+}
+
+@media (max-width: 620px) {
+  .lingo-stage {
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 2px 14px 12px;
+  }
+
+  .lingo-card {
+    padding: 18px 14px;
+    border-radius: var(--radius-md);
+  }
+
+  .lingo-prompt {
+    margin-bottom: 14px;
+  }
+
+  .lingo-choice {
+    min-height: 54px;
+  }
+
+  .lingo-meta {
+    font-size: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lingo-choice,
+  .lingo-pips span,
+  .lingo-progress__bar {
+    transition: none;
+  }
+
+  .lingo-choice.is-correct,
+  .lingo-choice.is-wrong {
+    animation: none;
+  }
+}

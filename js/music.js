@@ -10,15 +10,30 @@ export const BUILT_IN_TRACK = Object.freeze({
   id: 'assets/Megalovania.mp3',
   url: TRACK_URL,
   name: 'Megalovania.mp3',
+  title: 'Megalovania',
   default: true,
 });
 
+function displayName(track) {
+  if (track?.title) {
+    return String(track.title);
+  }
+
+  return String(track?.name || 'Music').replace(/\.[^.]+$/, '') || 'Music';
+}
+
 export class Soundtrack {
-  constructor(enabled = true, track = BUILT_IN_TRACK, { onStateChange = null } = {}) {
+  constructor(
+    enabled = true,
+    track = BUILT_IN_TRACK,
+    { onStateChange = null, onEnded = null, loop = true } = {},
+  ) {
     this.enabled = enabled;
     this.track = { ...track };
     this.audio = null;
     this.onStateChange = onStateChange;
+    this.onEnded = onEnded;
+    this.loop = Boolean(loop);
   }
 
   get isPlaying() {
@@ -26,11 +41,21 @@ export class Soundtrack {
   }
 
   get trackName() {
-    return this.track.name;
+    return displayName(this.track);
+  }
+
+  setLoop(enabled) {
+    this.loop = Boolean(enabled);
+
+    if (this.audio) {
+      this.audio.loop = this.loop;
+    }
+
+    return this.loop;
   }
 
   start() {
-    if (!this.enabled) {
+    if (!this.enabled || document.hidden) {
       return Promise.resolve();
     }
 
@@ -40,11 +65,24 @@ export class Soundtrack {
       return Promise.resolve();
     }
 
+    if (audio.ended) {
+      audio.currentTime = 0;
+    }
+
     try {
       return audio.play();
     } catch (error) {
       return Promise.reject(error);
     }
+  }
+
+  pause() {
+    if (!this.audio || this.audio.paused) {
+      return false;
+    }
+
+    this.audio.pause();
+    return true;
   }
 
   stop() {
@@ -75,8 +113,19 @@ export class Soundtrack {
   setTrack(track, { play = false } = {}) {
     const shouldPlay = Boolean(play) && this.enabled;
 
-    this.audio?.pause();
-    this.audio = null;
+    if (this.audio) {
+      this.audio.pause();
+
+      try {
+        this.audio.removeAttribute('src');
+        this.audio.load();
+      } catch {
+        // Releasing the previous stream is best-effort.
+      }
+
+      this.audio = null;
+    }
+
     this.track = { ...track };
 
     if (shouldPlay) {
@@ -92,11 +141,18 @@ export class Soundtrack {
     }
 
     const audio = new Audio(this.track.url);
-    audio.loop = true;
-    audio.preload = 'auto';
+    audio.loop = this.loop;
+    audio.preload = 'metadata';
     audio.volume = VOLUME;
     audio.addEventListener('play', () => this.onStateChange?.());
     audio.addEventListener('pause', () => this.onStateChange?.());
+    audio.addEventListener('ended', () => {
+      this.onStateChange?.();
+
+      if (!this.loop) {
+        this.onEnded?.();
+      }
+    });
     this.audio = audio;
     return audio;
   }

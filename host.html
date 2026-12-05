@@ -8,7 +8,7 @@
       content="Pass Hunt host control — checkpoints, leaderboards, and true-pass progress."
     />
     <meta name="theme-color" content="#f5f5f1" />
-    <title>Pass Hunt — Host Control</title>
+    <title>Pass Hunt Panel</title>
     <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
     <link
       rel="preload"
@@ -245,7 +245,19 @@
                 </label>
                 <label class="game-option">
                   <input type="radio" name="game" value="sudoku" />
-                  <span>Sudoku 9×9</span>
+                  <span>Sudoku 3×3</span>
+                </label>
+                <label class="game-option">
+                  <input type="radio" name="game" value="clownfish" />
+                  <span>Clownfish Run</span>
+                </label>
+                <label class="game-option">
+                  <input type="radio" name="game" value="lingo" />
+                  <span>Lingo Run</span>
+                </label>
+                <label class="game-option">
+                  <input type="radio" name="game" value="crossword" />
+                  <span>Crossword</span>
                 </label>
               </fieldset>
               <p class="game-hint" id="game-hint">
@@ -266,6 +278,20 @@
                   spellcheck="false"
                 />
               </label>
+              <label class="field">
+                <span class="field__label">Booth code (optional)</span>
+                <input
+                  id="host-code"
+                  maxlength="32"
+                  placeholder="Auto-generated"
+                  autocomplete="off"
+                  autocapitalize="characters"
+                  spellcheck="false"
+                />
+              </label>
+              <p class="host-code-hint" id="host-code-hint">
+                Printed underneath the QR. Leave blank to use the automatic code.
+              </p>
               <label class="field" id="zip-letters-field" hidden>
                 <span class="field__label">Zip letters</span>
                 <select id="host-letters">
@@ -297,6 +323,7 @@
                 <div class="booth-card__foot">
                   <strong id="booth-card-name">W1</strong>
                   <span id="booth-stage-title">WORLD STAGE</span>
+                  <span class="booth-card__code" id="booth-card-code">W1-W</span>
                 </div>
               </div>
               <div class="booth-preview__info">
@@ -309,6 +336,9 @@
                 <a class="button button--secondary" id="booth-download" download="pass-hunt-booth.png">
                   Download QR
                 </a>
+                <button class="button button--secondary" id="booth-print" type="button">
+                  Print QR
+                </button>
               </div>
             </div>
           </div>
@@ -322,5 +352,6 @@
     </main>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div id="print-booth" class="print-booth" aria-hidden="true"></div>
   </body>
 </html>

@@ -1,6 +1,7 @@
 import {
   abandonAttempt,
   buildDashboard,
+  findBoothByCode,
   finishAttempt,
   normalizeStore,
   playerProgress,
@@ -42,8 +43,37 @@ const MUSIC_FILES = [
   'SuperMario.mp3',
 ];
 
+const MUSIC_TITLES = Object.freeze({
+  'blankspace.mp3': 'Blank Space',
+  'breakfree.mp3': 'Break Free',
+  'cp2077.mp3': 'I Really Want to Stay At Your House',
+  'gnarly.mp3': 'Gnarly',
+  'gurenge.mp3': 'Gurenge',
+  'ibetmylife.mp3': 'I Bet My Life',
+  'lovemeharder.mp3': 'Love Me Harder',
+  'megalovania.mp3': 'Megalovania',
+  'style.mp3': 'Style',
+  'supermario.mp3': 'Super Mario Bros. Theme',
+});
+
+function musicTitle(fileName) {
+  const known = MUSIC_TITLES[String(fileName).toLowerCase()];
+
+  if (known) {
+    return known;
+  }
+
+  return String(fileName)
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .trim() || 'Music';
+}
+
 const playerAuthCache = new Map();
 const hostLoginFailures = new Map();
+const signupAttempts = new Map();
+const SIGNUP_WINDOW_MS = 10 * 60 * 1000;
+const SIGNUP_MAX_ATTEMPTS = 60;
 
 function now() {
   return new Date().toISOString();
@@ -384,10 +414,37 @@ function clearHostFailures(key) {
   hostLoginFailures.delete(key);
 }
 
+function signupBlocked(key) {
+  const record = signupAttempts.get(key);
+
+  if (!record) {
+    return false;
+  }
+
+  if (record.resetAt <= Date.now()) {
+    signupAttempts.delete(key);
+    return false;
+  }
+
+  return record.count >= SIGNUP_MAX_ATTEMPTS;
+}
+
+function recordSignupAttempt(key) {
+  const current = signupAttempts.get(key);
+
+  if (!current || current.resetAt <= Date.now()) {
+    signupAttempts.set(key, { count: 1, resetAt: Date.now() + SIGNUP_WINDOW_MS });
+    return;
+  }
+
+  current.count += 1;
+}
+
 function musicTracks() {
   return MUSIC_FILES.map((name) => ({
     id: `assets/${name}`,
     name,
+    title: musicTitle(name),
     url: `/assets/${encodeURIComponent(name)}`,
     default: name === 'Megalovania.mp3',
   })).sort(
@@ -406,6 +463,136 @@ function storageTarget(env) {
   }
 
   return { kind: 'supabase', host, database: 'profiles + app_state' };
+}
+
+async function createConfirmedAuthUser(env, { email, password, name }) {
+  const response = await fetch(`${env.SUPABASE_URL}/auth/v1/admin/users`, {
+    method: 'POST',
+    headers: {
+      apikey: env.SUPABASE_SERVICE_ROLE_KEY,
+      Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { name },
+    }),
+  });
+  const text = await response.text();
+  let data = null;
+
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  if (!response.ok) {
+    const message = String(data?.msg || data?.message || data?.error_description || '');
+    const code = String(data?.code || data?.error_code || '');
+
+    if (
+      response.status === 422 ||
+      code === 'email_exists' ||
+      /already|registered|exists/i.test(message)
+    ) {
+      const error = new Error(
+        'That email is already registered. If it uses Google, continue with Google instead.',
+      );
+      error.status = 409;
+      throw error;
+    }
+
+    const error = new Error('Account creation is temporarily unavailable. Try again.');
+    error.status = response.status >= 500 ? 502 : 400;
+    throw error;
+  }
+
+  if (!data?.id) {
+    const error = new Error('Account creation is temporarily unavailable. Try again.');
+    error.status = 502;
+    throw error;
+  }
+
+  return data;
+}
+
+async function signInWithPasswordGrant(env, email, password) {
+  const response = await fetch(`${env.SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: {
+      apikey: env.SUPABASE_ANON_KEY,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email, password }),
+  });
+  const text = await response.text();
+  let data = null;
+
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+
+  if (!response.ok || !data?.access_token || !data?.refresh_token) {
+    const error = new Error('Account created. Please log in with your new password.');
+    error.status = 502;
+    throw error;
+  }
+
+  return data;
+}
+
+async function handleAuthRegister(request, env) {
+  const key = hostFailureKey(request);
+
+  if (signupBlocked(key)) {
+    return json({ error: 'Too many sign-up attempts. Try again later.' }, 429);
+  }
+
+  recordSignupAttempt(key);
+
+  const body = await readJson(request);
+  const name = sanitizeName(body.name);
+  const email = normalizeEmail(body.email);
+  const password = String(body.password ?? '');
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 190) {
+    return json({ error: 'Enter a valid email address.' }, 400);
+  }
+
+  if (name.length < 2) {
+    return json({ error: 'Use a display name between 2 and 24 characters.' }, 400);
+  }
+
+  if (
+    password.length < 10 ||
+    password.length > 128 ||
+    !/[a-z]/i.test(password) ||
+    !/[0-9]/.test(password)
+  ) {
+    return json({ error: 'Use at least 10 characters with one letter and one number.' }, 400);
+  }
+
+  await createConfirmedAuthUser(env, { email, password, name });
+  const session = await signInWithPasswordGrant(env, email, password);
+
+  return json({
+    ok: true,
+    session: {
+      access_token: session.access_token,
+      refresh_token: session.refresh_token,
+      expires_in: session.expires_in,
+      token_type: session.token_type,
+    },
+  });
 }
 
 async function handleAuthMe(request, env) {
@@ -443,6 +630,25 @@ async function handleProfilePhoto(request, env, user) {
     ok: true,
     user: publicUser(updatedUser),
     progress: playerProgress(store, updatedUser.playerId),
+  });
+}
+
+async function handleProfileReset(request, env, user) {
+  const result = await mutateState(env, (store) => {
+    const before = store.attempts.length;
+    store.attempts = store.attempts.filter(
+      (attempt) => attempt.playerId !== user.playerId,
+    );
+    return { removedAttempts: before - store.attempts.length };
+  });
+
+  await updateProfile(env, user.id, { pass_phrase: null }).catch(() => null);
+  playerAuthCache.clear();
+
+  return json({
+    ok: true,
+    removedAttempts: result.removedAttempts,
+    progress: { stages: {}, verified: false },
   });
 }
 
@@ -551,7 +757,14 @@ async function handleStageAbandon(request, env, user) {
 async function handleBoothRegister(request, env) {
   const body = await readJson(request);
   const result = await mutateState(env, (store) => {
-    const booth = registerBooth(store, body.id, body.title, body.game, body.letters);
+    const booth = registerBooth(
+      store,
+      body.id,
+      body.title,
+      body.game,
+      body.letters,
+      body.code,
+    );
 
     if (!booth) {
       return { error: 400 };
@@ -561,7 +774,11 @@ async function handleBoothRegister(request, env) {
       return { conflict: booth.booth };
     }
 
-    return { booth };
+    if (booth.codeConflict) {
+      return { codeConflict: booth.booth, code: booth.code };
+    }
+
+    return { booth, warning: booth.warning || null };
   });
 
   if (result.error) {
@@ -580,7 +797,18 @@ async function handleBoothRegister(request, env) {
     );
   }
 
-  return json({ ok: true, booth: result.booth });
+  if (result.codeConflict) {
+    return json(
+      {
+        error: `That booth code is already used by booth ${result.codeConflict.id}. Choose a different code.`,
+        booth: result.codeConflict,
+        code: result.code,
+      },
+      409,
+    );
+  }
+
+  return json({ ok: true, booth: result.booth, warning: result.warning || null });
 }
 
 async function handleHostLogin(request, env) {
@@ -649,6 +877,26 @@ async function handleHostDiagnostics(request, env) {
   });
 }
 
+async function handleBoothLookup(request, env, url) {
+  const row = await getStateRow(env);
+  const store = normalizeStore(row?.state || {});
+  const booth = findBoothByCode(store, url.searchParams.get('code'));
+
+  if (!booth) {
+    return json({ error: 'No booth matches that code.' }, 404);
+  }
+
+  return json({
+    booth: {
+      id: booth.id,
+      title: booth.title,
+      game: booth.game,
+      letters: booth.letters,
+      word: booth.word || null,
+    },
+  });
+}
+
 async function handleApi(request, env, url) {
   if (request.method === 'POST' && !requestOriginAllowed(request, url)) {
     return json({ error: 'Request origin is not allowed.' }, 403);
@@ -673,6 +921,10 @@ async function handleApi(request, env, url) {
 
   if (request.method === 'GET' && url.pathname === '/api/auth/me') {
     return handleAuthMe(request, env);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/auth/register') {
+    return handleAuthRegister(request, env);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/host/login') {
@@ -708,6 +960,10 @@ async function handleApi(request, env, url) {
     return handleBoothRegister(request, env);
   }
 
+  if (request.method === 'GET' && url.pathname === '/api/booths/resolve') {
+    return handleBoothLookup(request, env, url);
+  }
+
   const player = await requirePlayer(request, env);
 
   if (player.error) {
@@ -720,6 +976,10 @@ async function handleApi(request, env, url) {
 
   if (request.method === 'POST' && url.pathname === '/api/profile/passphrase') {
     return handleProfilePassPhrase(request, env, player.user);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/profile/reset') {
+    return handleProfileReset(request, env, player.user);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/stages/start') {
@@ -741,15 +1001,47 @@ async function handleApi(request, env, url) {
   return json({ error: 'API route not found.' }, 404);
 }
 
-async function serveAsset(request, env, url) {
-  let pathname = url.pathname;
+function safeAssetPath(pathname) {
+  let decoded;
 
-  if (pathname === '/' || pathname === '') {
-    pathname = '/index.html';
-  } else if (pathname === '/host' || pathname === '/host/') {
-    pathname = '/host.html';
+  try {
+    decoded = decodeURIComponent(pathname);
+  } catch {
+    return null;
   }
 
+  if (!decoded || decoded.includes('\0')) {
+    return null;
+  }
+
+  if (decoded === '/' || decoded === '') {
+    return '/index.html';
+  }
+
+  if (decoded === '/host' || decoded === '/host/') {
+    return '/host.html';
+  }
+
+  if (decoded === '/index.html' || decoded === '/host.html') {
+    return decoded;
+  }
+
+  if (!/^\/(css|js|assets)\//.test(decoded)) {
+    return null;
+  }
+
+  if (
+    decoded
+      .split(/[\\/]/)
+      .some((segment) => segment === '..' || segment.startsWith('.'))
+  ) {
+    return null;
+  }
+
+  return decoded;
+}
+
+async function serveAsset(request, env, url, pathname) {
   const assetUrl = new URL(pathname + url.search, url.origin);
   const assetRequest = new Request(assetUrl.toString(), {
     method: request.method,
@@ -799,7 +1091,17 @@ export default {
         return await handleApi(request, env, url);
       }
 
-      return await serveAsset(request, env, url);
+      const assetPath = safeAssetPath(url.pathname);
+
+      if (!assetPath) {
+        return json({ error: 'Not found.' }, 404);
+      }
+
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        return json({ error: 'Method not allowed.' }, 405);
+      }
+
+      return await serveAsset(request, env, url, assetPath);
     } catch (error) {
       console.error('[worker]', error);
       return serverError(error);

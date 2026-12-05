@@ -1,157 +1,71 @@
-const ADJECTIVES = [
-  'silver',
-  'quiet',
-  'golden',
-  'gentle',
-  'hidden',
-  'amber',
-  'distant',
-  'velvet',
-  'silent',
-  'hollow',
-  'bright',
-  'ancient',
-  'tender',
-  'misty',
-  'lucky',
-  'brave',
+const PASS_SENTENCES = [
+  'the quiet river glows softly',
+  'golden forests drift beneath moonlight',
+  'rivers flow across the meadow',
+  'a silver lantern waits silently',
+  'the hidden garden sings softly',
+  'bright islands rise above clouds',
+  'the ancient bridge sleeps quietly',
+  'gentle shadows dance through moonlight',
+  'the lucky harbor shines brightly',
+  'warm winds wander over islands',
+  'the brave hunter follows starlight',
+  'soft clouds drift beyond mountains',
+  'the velvet sky glows brightly',
+  'silent rivers run under bridges',
+  'the distant fire burns brightly',
+  'amber leaves fall beside water',
+  'the misty valley echoes softly',
+  'tender flowers bloom beside stones',
+  'the hollow mountain holds memories',
+  'golden lanterns glow near water',
+  'the silent forest waits quietly',
+  'bright stars shine above water',
+  'the gentle rain falls softly',
+  'brave hunters wander through shadows',
+  'the amber moon rises slowly',
+  'quiet gardens sleep beneath starlight',
+  'the ancient stone remembers firelight',
+  'distant thunder rolls across valleys',
 ];
 
-const SINGULAR_NOUNS = [
-  'river',
-  'forest',
-  'garden',
-  'mountain',
-  'lantern',
-  'window',
-  'meadow',
-  'harbor',
-  'island',
-  'fire',
-  'bridge',
-  'valley',
-  'cloud',
-  'shadow',
-  'stone',
-  'flower',
-];
-
-const VERB_SINGULAR = [
-  'glows',
-  'flows',
-  'waits',
-  'sings',
-  'sleeps',
-  'rises',
-  'falls',
-  'drifts',
-  'whispers',
-  'shines',
-  'wanders',
-];
-
-const ADVERBS = [
-  'softly',
-  'slowly',
-  'quietly',
-  'gently',
-  'brightly',
-  'endlessly',
-  'calmly',
-  'sweetly',
-  'deeply',
-  'lightly',
-  'patiently',
-  'warmly',
-];
-
-const PLURAL_NOUNS = [
-  'rivers',
-  'forests',
-  'gardens',
-  'mountains',
-  'lanterns',
-  'windows',
-  'meadows',
-  'harbors',
-  'islands',
-  'fires',
-  'bridges',
-  'valleys',
-  'clouds',
-  'shadows',
-  'stones',
-  'flowers',
-];
-
-const VERB_PLURAL = [
-  'glow',
-  'flow',
-  'wait',
-  'sing',
-  'sleep',
-  'rise',
-  'fall',
-  'drift',
-  'whisper',
-  'shine',
-  'wander',
-];
-
-const PREPOSITIONS = [
-  'beneath',
-  'above',
-  'beside',
-  'beyond',
-  'under',
-  'near',
-  'across',
-  'through',
-  'around',
-  'behind',
-  'within',
-  'along',
-];
-
-const OBJECT_NOUNS = [
-  'moonlight',
-  'starlight',
-  'morning',
-  'evening',
-  'water',
-  'silence',
-  'thunder',
-  'firelight',
-  'daylight',
-  'shadow',
-  'wonder',
-  'memory',
-];
+const WORD_PATTERN = /^[a-z]{1,24}$/;
 
 export function createPassSentence(random = Math.random) {
-  const pick = (values) => values[Math.floor(random() * values.length)];
-  const adjective = pick(ADJECTIVES);
-  const singular = pick(SINGULAR_NOUNS);
-  const verbSingular = pick(VERB_SINGULAR);
-  const adverb = pick(ADVERBS);
-  const plural = pick(PLURAL_NOUNS);
-  const verbPlural = pick(VERB_PLURAL);
-  const preposition = pick(PREPOSITIONS);
-  const object = pick(OBJECT_NOUNS);
-
-  const templates = [
-    ['The', adjective, singular, verbSingular, adverb],
-    [adjective, plural, verbPlural, preposition, object],
-    [plural, verbPlural, preposition, 'the', object],
-    [adjective, singular, verbSingular, preposition, object],
-    [plural, verbPlural, preposition, adjective, object],
-  ];
-  const words = templates[Math.floor(random() * templates.length)];
+  const index = Math.max(
+    0,
+    Math.min(PASS_SENTENCES.length - 1, Math.floor(random() * PASS_SENTENCES.length)),
+  );
+  const words = PASS_SENTENCES[index].split(' ');
 
   return {
     words,
     text: words.join(' '),
   };
+}
+
+export function normalizePassPhrase(value) {
+  if (!Array.isArray(value) || value.length !== 5) {
+    return null;
+  }
+
+  const words = value.map((word) => String(word ?? '').trim().toLowerCase());
+
+  if (!words.every((word) => WORD_PATTERN.test(word))) {
+    return null;
+  }
+
+  return words;
+}
+
+export function sentenceFromWords(words) {
+  const text = words.map((word) => String(word ?? '').toLowerCase()).join(' ');
+
+  if (!text) {
+    return '';
+  }
+
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
 }
 
 export function sentenceMatches(sentenceWords, input) {
