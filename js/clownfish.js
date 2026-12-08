@@ -231,7 +231,7 @@ export class ClownfishGame {
     } else if (firstQuestion) {
       this.points = 0;
       const verb = reason === 'timeout' ? "Time's up" : 'Not quite';
-      this.setMessage(`${verb} — ${answer}. First miss is free.`, 'wrong');
+      this.setMessage(`${verb} — ${answer}. No penalty on the first question.`, 'wrong');
     } else {
       this.points = Math.max(0, this.points - 1);
       const verb = reason === 'timeout' ? "Time's up" : 'Not quite';
@@ -382,7 +382,7 @@ export class ClownfishGame {
       this.rule.textContent =
         point === 0
           ? this.questionCount <= 1
-            ? 'A miss keeps you at the reef. The first question is free.'
+            ? 'A miss keeps you at the reef. A miss on the first question is free.'
             : 'A miss keeps you at the reef.'
           : 'A miss or timeout costs 1 point.';
     }

@@ -393,6 +393,7 @@
                   type="button"
                   data-action="open-help"
                   data-help-game="sudoku"
+                  hidden
                 >
                   <span class="game-guide__name">Sudoku</span>
                   <span class="game-guide__desc">Fill every row, column, and 3×3 box.</span>
@@ -648,11 +649,11 @@
 
           <section class="sudoku-stage" id="sudoku-stage" aria-labelledby="sudoku-title" hidden>
             <div class="sudoku-head">
-              <p class="eyebrow">3 × 3 SUDOKU</p>
+              <p class="eyebrow">9 × 9 SUDOKU</p>
               <h2 id="sudoku-title">Fill the grid</h2>
               <p id="sudoku-instructions">
-                Every row, column, and 3×3 box needs 1–9 exactly once. Wrong placements are
-                marked for you.
+                Every row, column, and 3×3 box needs 1–9 exactly once. Conflicting numbers
+                are marked for you.
               </p>
             </div>
 
@@ -661,7 +662,7 @@
                 class="sudoku-board"
                 id="sudoku-board"
                 role="grid"
-                aria-label="3 by 3 Sudoku board. Use arrow keys to move, numbers 1 to 9 to fill, and Backspace to clear."
+                aria-label="9 by 9 Sudoku board. Use arrow keys to move, numbers 1 to 9 to fill, and Backspace to clear."
                 tabindex="0"
               ></div>
             </div>
@@ -708,7 +709,7 @@
               <h2 id="clownfish-title">Dive to five</h2>
               <p>
                 Answer one-word questions. Every correct answer takes you deeper. A miss or
-                timeout floats you up — but the first question is free.
+                timeout floats you up — but a miss on the first question is free.
               </p>
             </div>
 
@@ -814,7 +815,7 @@
                   One word answers. Five points to clear the run.
                 </p>
                 <p class="clownfish-rule" id="clownfish-rule">
-                  A miss keeps you at the reef. The first question is free.
+                  A miss keeps you at the reef. A miss on the first question is free.
                 </p>
               </div>
             </div>
@@ -1127,9 +1128,9 @@
             <li>
               <span>02</span>
               <p>
-                Crack a word, trace a Word Zip path, solve a 3×3 Sudoku grid, dive to five
-                in Clownfish Run, answer ten in a row in Lingo Run, or finish a fresh
-                crossword grid.
+                Crack a five-letter word, trace a Word Zip path, solve a 9×9 Sudoku grid,
+                dive to five in Clownfish Run, answer ten in a row in Lingo Run, or finish a
+                fresh crossword grid.
               </p>
             </li>
             <li><span>03</span><p>Clear the booth to reveal one word of your final sentence.</p></li>
@@ -1189,7 +1190,8 @@
           </div>
 
           <p class="help__note">
-            There is no guess limit. Keep trying until you find the five-letter word.
+            Type a five-letter guess and press Enter, or use the on-screen keyboard. There is
+            no guess limit, so keep trying until you find the word.
           </p>
         </div>
 
@@ -1214,9 +1216,10 @@
             </p>
           </div>
           <p class="help__note">
-            Fill every cell exactly once with one continuous path. The checkpoint letters,
-            in path order, must spell an English word. Use Hint for the category, then the
-            beginning of the word, then the full word.
+            Drag from the green start cell through every cell exactly once, or press Enter to
+            start and move with the arrow keys. Backspace undoes the last step. The checkpoint
+            letters, in path order, must spell an English word. Use Hint for the category,
+            then the beginning of the word, then the full word.
           </p>
         </div>
 
@@ -1232,13 +1235,15 @@
             <p class="help-visual__caption">
               Every row, column, and highlighted <strong>3×3 box</strong> must contain the
               digits <strong>1–9</strong> exactly once. Only repeated numbers are marked:
-              if a digit already exists in that row, column, or box, the conflicting cell
-              turns red so you can correct it.
+              if a digit already exists in that row, column, or box, the conflicting
+              cells turn red so you can correct them.
             </p>
           </div>
           <p class="help__note">
-            Select a cell, then choose a number or press 1–9. Every run gets a fresh easy
-            3×3 grid. Keep correcting until every row, column, and box is complete.
+            Every run gets a fresh easy 9×9 grid with 38 givens. Select a cell, then choose a
+            number or press 1–9; arrow keys move and Backspace clears. Conflicts are counted
+            as mistakes, but there is no fail state, so keep correcting until every row,
+            column, and box is complete.
           </p>
         </div>
 
@@ -1256,14 +1261,16 @@
               <span class="help-clownfish-track__fish">🐠</span>
             </div>
             <p class="help-visual__caption">
-              Each correct answer earns <strong>1 point</strong> and takes the clownfish
-              deeper. A miss or timeout floats it up <strong>1 point</strong>.
+              Each question has a <strong>15-second timer</strong>. Each correct answer earns
+              <strong>1 point</strong> and takes the clownfish deeper. A miss or timeout
+              costs <strong>1 point</strong>, but your score never drops below 0.
             </p>
           </div>
           <p class="help__note">
-            The first question is free. Reach <strong>5 points</strong> to clear the run. If
-            the current pushes you back to the surface, you restart at the reef with 0
-            points and keep answering. Every answer is one word.
+            A miss on the first question is free. After that, a miss or timeout costs
+            <strong>1 point</strong>, but never drops you below 0. Reach
+            <strong>5 points</strong> to clear the run. There is no fail state, so keep
+            answering — every answer is one word.
           </p>
         </div>
 
@@ -1283,13 +1290,14 @@
               <span></span>
             </div>
             <p class="help-visual__caption">
-              Answer <strong>10</strong> language questions correctly in a row. There is no
-              timer, so you can think about every choice.
+              Answer <strong>10</strong> multiple-choice language questions correctly in a
+              row. There is no timer, so you can think about every choice.
             </p>
           </div>
           <p class="help__note">
-            One wrong answer ends the run immediately. Retry from question 1 with a fresh
-            set of questions. Clear all 10 to reveal your Pass Word.
+            Every run draws a fresh set of ten questions. One wrong answer ends the run
+            immediately — retry from question 1 with a new set. Clear all 10 to reveal your
+            Pass Word.
           </p>
         </div>
 
@@ -1313,12 +1321,12 @@
             </p>
           </div>
           <p class="help__note">
-            Every run builds a fresh five-answer grid from a bank of trivia and riddles. Tap a
-            clue or square, then use the letter keyboard. Enter switches between across and
-            down when a square belongs to both. A correct word locks in green straight away,
-            so you always know which answers are safe. When the grid is full it checks your
-            answers: wrong letters turn red, and the run continues until every square is
-            correct.
+            Every run builds a fresh interlocking grid of four or five answers from a bank of
+            trivia and riddles. Tap a clue or square, then use the letter keyboard. Enter
+            switches between across and down when a square belongs to both. A correct word
+            locks in green straight away, so you always know which answers are safe. When the
+            grid is full it checks your answers: wrong letters turn red, and the run continues
+            until every square is correct.
           </p>
         </div>
       </div>

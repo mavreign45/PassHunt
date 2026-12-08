@@ -2116,7 +2116,7 @@ class PassHuntApp {
     this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared);
     this.el.welcomeStageName.textContent = stage.title;
     this.el.welcomeAttempts.textContent = isSudoku
-      ? 'Easy · 3×3 grid'
+      ? 'Easy · 9×9 grid'
       : isZip
         ? 'One path'
         : isClownfish
@@ -2129,7 +2129,7 @@ class PassHuntApp {
     this.el.welcomeCopy.textContent = cleared
       ? 'You have already cleared this booth. Replay it for fun, or take your Pass Word to the final gate.'
       : isSudoku
-        ? `You’re checked in. ${fresh ? 'A fresh grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Wrong placements turn red, so you can correct them without losing the run.`
+        ? `You’re checked in. ${fresh ? 'A fresh 9×9 grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Conflicting numbers turn red, so you can correct them without losing the run.`
         : isZip
           ? `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Start at the green letter, fill every cell, and make the checkpoint letters spell an English word. Use Hint if you get stuck.`
           : isClownfish
@@ -2137,7 +2137,7 @@ class PassHuntApp {
             : isLingo
               ? `You’re checked in. ${fresh ? 'Fresh questions every run. ' : ''}Answer all 10 language questions correctly. One wrong answer ends the run — there is no timer, so take your time.`
               : isCrossword
-                ? `You’re checked in. ${fresh ? 'A fresh five-answer grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
+                ? `You’re checked in. ${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
                 : `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
     this.el.welcomeStart.textContent = cleared
       ? 'Replay booth'
@@ -3263,17 +3263,17 @@ const HELP_CONTENT = Object.freeze({
   clownfish: {
     kicker: 'CLOWNFISH RUN',
     title: 'Dive to five.',
-    lead: 'One-word answers. Correct dives deeper, misses float up, five points wins.',
+    lead: 'One-word answers. Correct answers dive deeper, misses float up, and five points wins.',
   },
   lingo: {
     kicker: 'LINGO RUN',
     title: 'Ten in a row.',
-    lead: 'Ten language questions. One wrong answer ends the run. There is no timer.',
+    lead: 'Ten multiple-choice language questions. One wrong answer ends the run. There is no timer.',
   },
   crossword: {
     kicker: 'CROSSWORD BOOTH',
     title: 'Read the clues. Fill the grid.',
-    lead: 'Five interlocking answers, a fresh grid every run, and no way to lose.',
+    lead: 'Four or five interlocking answers, a fresh grid every run, and no way to lose.',
   },
 });
 

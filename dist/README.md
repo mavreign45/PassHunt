@@ -1,1 +1,1 @@
-This folder contains the built output assets for the worker "pass-hunt" generated at 2026-12-05T11:42:00.220Z.
+This folder contains the built output assets for the worker "pass-hunt" generated at 2026-12-08T00:30:01.225Z.

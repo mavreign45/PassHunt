@@ -486,7 +486,7 @@ function checkpointQrSection(checkpoint) {
     checkpoint.game === 'zip'
       ? 'WORD ZIP'
       : checkpoint.game === 'sudoku'
-        ? '3×3 SUDOKU'
+        ? '9×9 SUDOKU'
         : checkpoint.game === 'clownfish'
           ? 'CLOWNFISH RUN'
           : checkpoint.game === 'lingo'
@@ -600,7 +600,7 @@ function checkpointCard(checkpoint) {
     checkpoint.game === 'zip'
       ? 'WORD ZIP'
       : checkpoint.game === 'sudoku'
-        ? 'SUDOKU 3×3'
+        ? 'SUDOKU 9×9'
         : checkpoint.game === 'clownfish'
           ? 'CLOWNFISH RUN'
           : checkpoint.game === 'lingo'
@@ -620,13 +620,13 @@ function checkpointCard(checkpoint) {
     : checkpoint.game === 'zip'
       ? `RANDOM · ${checkpoint.letters} LETTERS`
       : checkpoint.game === 'sudoku'
-        ? 'RANDOM · 3×3 · EASY'
+        ? 'RANDOM · 9×9 · EASY'
         : checkpoint.game === 'clownfish'
           ? 'RANDOM · 5 POINTS TO WIN'
           : checkpoint.game === 'lingo'
             ? 'RANDOM · 10 ROUNDS'
             : checkpoint.game === 'crossword'
-              ? 'RANDOM · 5 CLUES'
+              ? 'RANDOM · 4–5 CLUES'
               : 'RANDOM · ENDLESS';
   top.append(heading, word);
 
@@ -882,13 +882,13 @@ function updateGameHint() {
 
   if (game === 'sudoku') {
     el.gameHint.textContent =
-      'A fresh 3×3 Sudoku every run. Easy fixed difficulty, digits 1–9, and wrong placements are marked so players can correct them.';
+      'A fresh 9×9 Sudoku every run. Easy fixed difficulty, digits 1–9, and conflicting numbers are marked so players can correct them.';
     return;
   }
 
   if (game === 'clownfish') {
     el.gameHint.textContent =
-      'One-word trivia with a 15-second clock. Correct answers dive deeper, misses float up, and five points clear the run. First miss is free.';
+      'One-word trivia with a 15-second clock. Correct answers dive deeper, misses float up, and five points clear the run. A miss on the first question is free.';
     return;
   }
 
@@ -900,7 +900,7 @@ function updateGameHint() {
 
   if (game === 'crossword') {
     el.gameHint.textContent =
-      'A fresh five-answer crossword every run. Players read the clues, fill crossing letters, and fix any red squares after the grid checks itself.';
+      'A fresh crossword every run. Players read the clues, fill crossing letters, and fix any red squares after the grid checks itself.';
     return;
   }
 
@@ -1038,7 +1038,7 @@ async function handleQrSubmit(event) {
       stage.game === 'zip'
         ? `WORD ZIP ${stage.letters} LETTERS`
         : stage.game === 'sudoku'
-          ? '3×3 SUDOKU'
+          ? '9×9 SUDOKU'
           : stage.game === 'clownfish'
             ? 'CLOWNFISH RUN'
             : stage.game === 'lingo'
