@@ -248,7 +248,7 @@ export function registerBooth(
     letters,
     code,
     title:
-      cleanTitle(titleValue, '') || existing?.title || `World Stage ${id}`,
+      cleanTitle(titleValue, '') || existing?.title || `Pass Hunt ${id}`,
     random: true,
     createdAt: existing?.createdAt || timestamp,
     updatedAt: timestamp,
@@ -339,7 +339,7 @@ export function startAttempt(store, { playerId, playerName, booth, word, game })
     id: `A${store.nextAttempt}`,
     playerId: player.id,
     booth: boothId,
-    title: boothRecord.title || `World Stage ${boothId}`,
+    title: boothRecord.title || `Pass Hunt ${boothId}`,
     word: answer,
     game: mode,
     letters: size,

@@ -1,4 +1,4 @@
-# Pass Hunt — The World Stage
+# Pass Hunt
 
 An explorace-style booth hunt. Scan a booth QR, solve a fresh Wordle, Word Zip, or 9×9
 Sudoku challenge, collect one word of your personal Pass sentence, and present the true pass
@@ -387,7 +387,7 @@ The dashboard includes:
 New random-challenge booths use:
 
 ```text
-http://localhost:8000/?booth=W1&game=wordle&title=World%20Stage%2001
+http://localhost:8000/?booth=W1&game=wordle&title=Pass%20Hunt%2001
 http://localhost:8000/?booth=W2&game=zip&letters=6&title=Zip%20Stage%2002
 http://localhost:8000/?booth=W3&game=sudoku&title=Sudoku%20Stage%2003
 
@@ -399,8 +399,8 @@ W3-S
 Legacy fixed-word links and codes are still accepted:
 
 ```text
-http://localhost:8000/?booth=W1&word=CRANE&title=World%20Stage%2001
-PASSHUNT:v1:W1:CRANE:World%20Stage%2001
+http://localhost:8000/?booth=W1&word=CRANE&title=Pass%20Hunt%2001
+PASSHUNT:v1:W1:CRANE:Pass%20Hunt%2001
 W1-CRANE
 W2-Z-SLATE
 ```

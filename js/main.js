@@ -2709,7 +2709,7 @@ class PassHuntApp {
 
       const title = document.createElement('span');
       title.className = 'pass-code__title';
-      title.textContent = stage.title || `World Stage ${stage.id}`;
+      title.textContent = stage.title || `Pass Hunt ${stage.id}`;
 
       const code = document.createElement('strong');
       code.className = 'pass-code__code';
@@ -3196,7 +3196,7 @@ function takePendingStage() {
       id: booth,
       booth,
       game,
-      title: String(stage.title || `World Stage ${booth}`).slice(0, 48),
+      title: String(stage.title || `Pass Hunt ${booth}`).slice(0, 48),
     };
   } catch {
     return null;

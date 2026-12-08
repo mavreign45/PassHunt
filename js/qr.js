@@ -64,7 +64,7 @@ export function cleanTitle(value) {
 }
 
 export function defaultStageTitle(booth) {
-  return `World Stage ${booth}`;
+  return `Pass Hunt ${booth}`;
 }
 
 export function createStage(stage) {
