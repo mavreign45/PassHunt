@@ -490,7 +490,7 @@ export class CrosswordGame {
     if (key === 'BACKSPACE') {
       this.backspace();
     } else if (key === 'ENTER') {
-      this.toggleDirection();
+      this.handleEnterKey();
     } else if (/^[A-Z]$/.test(key ?? '')) {
       this.enterLetter(key);
     }
@@ -524,7 +524,7 @@ export class CrosswordGame {
       }
 
       event.preventDefault();
-      this.toggleDirection();
+      this.handleEnterKey();
       return;
     }
 
@@ -620,6 +620,23 @@ export class CrosswordGame {
         (slot) => slot.direction === direction && slot.number === number,
       ) ?? null
     );
+  }
+
+  handleEnterKey() {
+    if (this.partyMode && this.partyCanPlay) {
+      const slot = this.activeSlot();
+      const complete =
+        slot && slot.cells.every((cell) => this.entries[cell.row][cell.column]);
+      const solved =
+        slot && this.solvedSlots.has(slotKey(slot.direction, slot.number));
+
+      if (slot && complete && !solved) {
+        this.checkPartyWord(slot);
+        return;
+      }
+    }
+
+    this.toggleDirection();
   }
 
   toggleDirection() {
@@ -742,6 +759,9 @@ export class CrosswordGame {
     }
 
     const active = this.activeSlot();
+    const wasComplete = active
+      ? active.cells.every((cell) => this.entries[cell.row][cell.column])
+      : false;
     this.entries[row][column] = letter;
     this.refreshWrongCells();
 
@@ -768,14 +788,34 @@ export class CrosswordGame {
       return;
     }
 
+    if (wasComplete) {
+      this.checkPartyWord(active, { correction: true });
+      return;
+    }
+
+    this.checkPartyWord(active);
+  }
+
+  checkPartyWord(slot, { correction = false } = {}) {
+    if (!slot || !this.isPlaying || !this.partyCanPlay) {
+      return;
+    }
+
+    const key = slotKey(slot.direction, slot.number);
+
+    if (this.solvedSlots.has(key)) {
+      this.setMessage('That word is already locked in.');
+      return;
+    }
+
     const solved = this.checkSolvedSlots();
-    const correct = this.solvedSlots.has(slotKey(active.direction, active.number));
+    const correct = this.solvedSlots.has(key);
     this.checked = true;
     this.refreshWrongCells();
-    this.partyCanPlay = false;
 
     if (this.isFull() && !this.wrong.size) {
       this.solved = true;
+      this.partyCanPlay = false;
       this.celebrate();
       this.setMessage('Crossword complete!', 'success');
       this.render();
@@ -785,19 +825,32 @@ export class CrosswordGame {
     }
 
     if (correct) {
+      this.partyCanPlay = false;
       const answers = solved.map((candidate) => `“${candidate.answer}”`).join(', ');
       this.setMessage(`${answers} correct — locked in green. Turn passes.`, 'success');
-    } else {
-      this.mistakes += 1;
-      this.root.classList.remove('is-shaking');
-      void this.root.offsetWidth;
-      this.root.classList.add('is-shaking');
-      this.setMessage(
-        'Not quite — the red squares need fixing. Turn passes to the next player.',
-        'error',
-      );
+      this.finishPartyMove();
+      return;
     }
 
+    if (correction) {
+      this.setMessage('Still not right — keep fixing this word, or press enter to check it.');
+      this.render();
+      return;
+    }
+
+    this.partyCanPlay = false;
+    this.mistakes += 1;
+    this.root.classList.remove('is-shaking');
+    void this.root.offsetWidth;
+    this.root.classList.add('is-shaking');
+    this.setMessage(
+      'Not quite — the red squares need fixing. Turn passes to the next player.',
+      'error',
+    );
+    this.finishPartyMove();
+  }
+
+  finishPartyMove() {
     this.render();
     const state = this.capturePartyState();
     this.partyState = state;
@@ -1199,7 +1252,10 @@ export class CrosswordGame {
           key.setAttribute('aria-label', 'Delete letter');
         } else if (keyName === 'ENTER') {
           key.textContent = 'enter';
-          key.setAttribute('aria-label', 'Switch between across and down');
+          key.setAttribute(
+            'aria-label',
+            'Switch direction, or check a completed word',
+          );
         } else {
           key.textContent = keyName;
           key.setAttribute('aria-label', keyName);

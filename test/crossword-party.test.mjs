@@ -14,6 +14,7 @@ function makeGame({ entries, active, complete }) {
     wrong: new Set(),
     mistakes: 0,
     checked: false,
+    isPlaying: true,
     partyCanPlay: true,
     partyState: null,
     messages: [],
@@ -24,6 +25,8 @@ function makeGame({ entries, active, complete }) {
     },
     board: { blur() {} },
     activeSlot: () => active,
+    checkPartyWord: CrosswordGame.prototype.checkPartyWord,
+    finishPartyMove: CrosswordGame.prototype.finishPartyMove,
     isFull: () => false,
     render() {},
     refreshWrongCells() {},
@@ -34,7 +37,12 @@ function makeGame({ entries, active, complete }) {
       this.messages.push({ text, state });
     },
     checkSolvedSlots() {
-      return complete ? [active] : [];
+      if (!complete) {
+        return [];
+      }
+
+      game.solvedSlots.add(slotKey);
+      return [active];
     },
     partyOnMove(move) {
       this.moves.push(move);
@@ -42,10 +50,6 @@ function makeGame({ entries, active, complete }) {
     celebrate() {},
     sendPartyWin() {},
   };
-
-  if (complete) {
-    game.solvedSlots.add(slotKey);
-  }
 
   return game;
 }
@@ -99,14 +103,28 @@ test('correcting a word is not a mistake when a crossing word is still wrong', (
   assert.equal(game.moves[0].status, 'playing');
 });
 
-test('a genuinely wrong completed word still counts as a mistake', () => {
+test('a still-wrong correction keeps the turn open instead of counting a mistake', () => {
   const entries = gridWithWrongCrossing();
   const game = makeGame({ entries, active: across, complete: false });
 
   CrosswordGame.prototype.enterPartyLetter.call(game, 'Q', 0, 2);
 
-  assert.equal(game.mistakes, 1);
+  assert.equal(game.mistakes, 0);
   assert.equal(game.solvedSlots.size, 0);
+  assert.match(game.messages.at(-1).text, /keep fixing/i);
+  assert.equal(game.moves.length, 0);
+  assert.equal(game.partyCanPlay, true);
+});
+
+test('pressing enter to check a still-wrong word counts a mistake and passes the turn', () => {
+  const entries = gridWithWrongCrossing();
+  const game = makeGame({ entries, active: across, complete: false });
+
+  CrosswordGame.prototype.enterPartyLetter.call(game, 'Q', 0, 2);
+  CrosswordGame.prototype.checkPartyWord.call(game, across);
+
+  assert.equal(game.mistakes, 1);
   assert.equal(game.messages.at(-1).state, 'error');
   assert.equal(game.moves.length, 1);
+  assert.equal(game.partyCanPlay, false);
 });
