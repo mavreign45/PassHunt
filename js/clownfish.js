@@ -144,6 +144,7 @@ export class ClownfishGame {
     if (this.won) {
       this.setMessage('The party reached the trench.', 'correct');
       this.scene?.react('win');
+      this.celebrateTreasure();
     }
   }
 
@@ -182,6 +183,7 @@ export class ClownfishGame {
     if (this.won) {
       this.setMessage('The party reached the trench.', 'correct');
       this.scene?.react('win');
+      this.celebrateTreasure();
     }
   }
 
@@ -410,7 +412,9 @@ export class ClownfishGame {
       let nextDeck = this.deck;
       let nextIndex = this.questionIndex + 1;
 
-      if (this.points >= POINTS_TO_WIN) {
+      const partyWon = this.points >= POINTS_TO_WIN;
+
+      if (partyWon) {
         this.won = true;
         this.root.classList.add('is-won');
         this.setMessage('Five points — the party reached the trench.', 'correct');
@@ -422,14 +426,26 @@ export class ClownfishGame {
 
       const nextState = {
         deck: nextDeck,
-        questionIndex: this.points >= POINTS_TO_WIN ? this.questionIndex : nextIndex,
+        questionIndex: partyWon ? this.questionIndex : nextIndex,
         points: this.points,
         status,
       };
-      const delay = this.points >= POINTS_TO_WIN ? WIN_DELAY_MS : ANSWER_REVEAL_MS;
       const runId = this.runId;
 
       this.clearNextTimer();
+
+      if (partyWon) {
+        this.celebrateTreasure().then(() => {
+          if (this.runId !== runId || !this.active || !this.partyMode) {
+            return;
+          }
+
+          this.partyState = nextState;
+          this.partyOnMove?.({ state: nextState, status });
+        });
+        return;
+      }
+
       this.nextTimer = window.setTimeout(() => {
         if (this.runId !== runId || !this.active || !this.partyMode) {
           return;
@@ -437,7 +453,7 @@ export class ClownfishGame {
 
         this.partyState = nextState;
         this.partyOnMove?.({ state: nextState, status });
-      }, delay);
+      }, ANSWER_REVEAL_MS);
       return;
     }
 
@@ -489,8 +505,20 @@ export class ClownfishGame {
       });
     };
 
-    const treasure = this.scene ? this.scene.swimToTreasure() : Promise.resolve();
-    treasure.then(() => window.setTimeout(complete, WIN_DELAY_MS));
+    this.celebrateTreasure().then(() => window.setTimeout(complete, WIN_DELAY_MS));
+  }
+
+  celebrateTreasure() {
+    if (!this.scene) {
+      return Promise.resolve();
+    }
+
+    const treasure = this.scene.swimToTreasure();
+    const fallback = new Promise((resolve) => {
+      window.setTimeout(resolve, 6000);
+    });
+
+    return Promise.race([treasure, fallback]);
   }
 
   startTimer() {

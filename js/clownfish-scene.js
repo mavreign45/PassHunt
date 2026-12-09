@@ -62,7 +62,8 @@ export class ClownfishScene {
     this.sparks = [];
     this.fx = [];
     this.winRun = null;
-    this.chest = { open: 0, target: 0 };
+    this.treasurePromise = null;
+    this.chest = { open: 0, target: 0, pop: 0 };
     this.anim = null;
     this.animT = 0;
     this.frameIndex = -1;
@@ -173,25 +174,35 @@ export class ClownfishScene {
   reset() {
     this.chest.target = 0;
     this.chest.open = 0;
+    this.chest.pop = 0;
     this.coins = [];
     this.sparks = [];
     this.fx = [];
     this.fishState.spinT = 0;
     this.fishState.dropTime = 0;
     this.winRun = null;
+    this.treasurePromise = null;
   }
 
   swimToTreasure() {
+    if (this.treasurePromise) {
+      return this.treasurePromise;
+    }
+
     if (!this.running || !this.chestW) {
       this.chest.target = 1;
       this.chest.open = 1;
+      this.chest.pop = 1;
       this.spawnCoins(30);
-      return Promise.resolve();
+      this.treasurePromise = Promise.resolve();
+      this.frame(0);
+      return this.treasurePromise;
     }
 
-    return new Promise((resolve) => {
+    this.treasurePromise = new Promise((resolve) => {
       this.winRun = { phase: 'swim', t: 0, resolve };
     });
+    return this.treasurePromise;
   }
 
   setDepth(ratio, { instant = false } = {}) {
@@ -397,6 +408,7 @@ export class ClownfishScene {
     this.chooseAnim(sad);
 
     this.chest.open += (this.chest.target - this.chest.open) * (1 - Math.exp(-dt * 3));
+    this.chest.pop = Math.max(0, this.chest.pop - dt * 2.6);
 
     this.sparkTimer -= dt;
 
@@ -525,8 +537,10 @@ export class ClownfishScene {
         state.hop = 0.5;
         state.chompT = 0.8;
         this.chest.target = 1;
+        this.chest.pop = 1;
         this.spawnCoins(30);
         this.emit(10);
+        this.spawnChestFx(14);
       }
     } else {
       state.moving = false;
@@ -643,6 +657,26 @@ export class ClownfishScene {
     }
   }
 
+  spawnChestFx(amount) {
+    const { width, height } = this;
+
+    for (let index = 0; index < amount && this.fx.length < MAX_FX; index += 1) {
+      const life = rand(0.8, 1.3);
+      this.fx.push({
+        kind: 'star',
+        x: this.chestX + rand(-0.5, 0.5) * this.chestW,
+        y: this.chestBottom - this.chestW * rand(0.2, 0.9),
+        vx: width * rand(-0.16, 0.16),
+        vy: -height * rand(0.2, 0.45),
+        life,
+        max: life,
+        age: 0,
+        size: rand(8, 14),
+        phase: rand(0, TAU),
+      });
+    }
+  }
+
   spawnFx(kind, amount) {
     const { width, height } = this;
     const state = this.fishState;
@@ -707,21 +741,23 @@ export class ClownfishScene {
   drawChest() {
     const { ctx, chestW, chestX, chestBottom, chestImage } = this;
     const open = this.chest.open;
-    const left = chestX - chestW / 2;
-    const top = chestBottom - chestW;
+    const scale = chestW * (1 + this.chest.pop * 0.12);
+    const left = chestX - scale / 2;
+    const top = chestBottom - scale;
     const glowPulse = 0.5 + 0.5 * Math.sin(this.time * 1.8);
-    const glowAlpha = 0.14 + this.depth * 0.3 + open * 0.5 + glowPulse * 0.06;
+    const glowAlpha =
+      0.14 + this.depth * 0.3 + open * 0.5 + this.chest.pop * 0.25 + glowPulse * 0.06;
 
     ctx.globalCompositeOperation = 'lighter';
     ctx.globalAlpha = glowAlpha;
-    ctx.drawImage(this.glow, chestX - chestW * 1.1, chestBottom - chestW * 1.1, chestW * 2.2, chestW * 1.6);
+    ctx.drawImage(this.glow, chestX - scale * 1.1, chestBottom - scale * 1.1, scale * 2.2, scale * 1.6);
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1 - open;
-    ctx.drawImage(chestImage, CHEST_CLOSED.x, CHEST_CLOSED.y, CHEST_CELL, CHEST_CELL, left, top, chestW, chestW);
+    ctx.drawImage(chestImage, CHEST_CLOSED.x, CHEST_CLOSED.y, CHEST_CELL, CHEST_CELL, left, top, scale, scale);
 
     if (open > 0.01) {
       ctx.globalAlpha = open;
-      ctx.drawImage(chestImage, CHEST_OPEN.x, CHEST_OPEN.y, CHEST_CELL, CHEST_CELL, left, top, chestW, chestW);
+      ctx.drawImage(chestImage, CHEST_OPEN.x, CHEST_OPEN.y, CHEST_CELL, CHEST_CELL, left, top, scale, scale);
     }
 
     ctx.globalAlpha = 1;

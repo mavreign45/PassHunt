@@ -5,7 +5,17 @@ import {
 } from './crossword-core.js';
 
 const CELEBRATE_STEP_MS = 30;
-const KEYBOARD_ROWS = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
+const KEYBOARD_ROWS = [
+  [...'QWERTYUIOP'],
+  [...'ASDFGHJKL'],
+  ['ENTER', ...'ZXCVBNM', 'BACKSPACE'],
+];
+const BACKSPACE_ICON = `
+  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+    <path d="M21 5H9.5a1 1 0 0 0-.7.3L3 12l5.8 6.7a1 1 0 0 0 .7.3H21a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1Z" />
+    <path d="m12 9 6 6m0-6-6 6" />
+  </svg>
+`;
 
 export class CrosswordGame {
   constructor({ onFinish }) {
@@ -479,6 +489,8 @@ export class CrosswordGame {
 
     if (key === 'BACKSPACE') {
       this.backspace();
+    } else if (key === 'ENTER') {
+      this.toggleDirection();
     } else if (/^[A-Z]$/.test(key ?? '')) {
       this.enterLetter(key);
     }
@@ -874,11 +886,6 @@ export class CrosswordGame {
       return;
     }
 
-    if (this.partyMode) {
-      this.setMessage('Each turn places one letter. Correct a square on a later turn.');
-      return;
-    }
-
     const slot = this.activeSlot();
 
     if (!this.selection) {
@@ -889,6 +896,7 @@ export class CrosswordGame {
 
     if (this.entries[row][column]) {
       if (this.locked.has(cellKey(row, column))) {
+        this.setMessage('That square is locked by a correct answer.');
         return;
       }
 
@@ -1170,28 +1178,32 @@ export class CrosswordGame {
 
     this.keyboard.replaceChildren();
 
-    for (const [rowIndex, row] of KEYBOARD_ROWS.entries()) {
+    for (const row of KEYBOARD_ROWS) {
       const rowElement = document.createElement('div');
       rowElement.className = 'crossword-keyboard__row';
 
-      for (const letter of row) {
+      for (const keyName of row) {
         const key = document.createElement('button');
         key.type = 'button';
         key.className = 'crossword-key';
-        key.dataset.crosswordKey = letter;
-        key.textContent = letter;
-        key.setAttribute('aria-label', letter);
-        rowElement.append(key);
-      }
+        key.dataset.crosswordKey = keyName;
 
-      if (rowIndex === KEYBOARD_ROWS.length - 1) {
-        const backspace = document.createElement('button');
-        backspace.type = 'button';
-        backspace.className = 'crossword-key crossword-key--backspace';
-        backspace.dataset.crosswordKey = 'BACKSPACE';
-        backspace.textContent = '⌫';
-        backspace.setAttribute('aria-label', 'Delete letter');
-        rowElement.append(backspace);
+        if (keyName === 'ENTER' || keyName === 'BACKSPACE') {
+          key.classList.add('crossword-key--wide');
+        }
+
+        if (keyName === 'BACKSPACE') {
+          key.innerHTML = BACKSPACE_ICON;
+          key.setAttribute('aria-label', 'Delete letter');
+        } else if (keyName === 'ENTER') {
+          key.textContent = 'enter';
+          key.setAttribute('aria-label', 'Switch between across and down');
+        } else {
+          key.textContent = keyName;
+          key.setAttribute('aria-label', keyName);
+        }
+
+        rowElement.append(key);
       }
 
       this.keyboard.append(rowElement);
