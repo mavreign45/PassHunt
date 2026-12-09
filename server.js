@@ -1139,6 +1139,14 @@ function createLobby({ playerId, playerName, name, passPhrase, fallbackPassPhras
   return { lobby };
 }
 
+function lobbyHasStarted(lobby) {
+  return Boolean(
+    lobby?.stage ||
+      lobby?.game ||
+      (Array.isArray(lobby?.collected) && lobby.collected.length > 0),
+  );
+}
+
 function joinLobby({ code, playerId, playerName }) {
   const lobby = findLobbyByCode(code);
 
@@ -1162,6 +1170,13 @@ function joinLobby({ code, playerId, playerName }) {
 
   if (lobby.status === 'complete') {
     return { error: 409, message: 'That party has already finished its pass.' };
+  }
+
+  if (lobbyHasStarted(lobby)) {
+    return {
+      error: 409,
+      message: 'That party has already started. Ask the leader to create a new party.',
+    };
   }
 
   if (lobby.members.length >= LOBBY_MAX_MEMBERS) {

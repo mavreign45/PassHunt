@@ -340,7 +340,8 @@ pass.
 Party play lets a group find one shared pass together.
 
 1. **Create or join** — the leader creates a party and shares its six-character code. Up to
-   three signed-in players can join. A player can be in one party at a time.
+   three signed-in players can join. A player can be in one party at a time. Once the first
+   booth is chosen the party locks, and new members cannot join.
 2. **Choose a booth** — the leader or the player whose turn it is scans the booth QR, uploads a
    QR image, or enters the booth code. The server resolves the registered booth and selects
    its game for the party.
