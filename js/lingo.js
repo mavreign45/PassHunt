@@ -3,7 +3,7 @@ import { LINGO_QUESTIONS } from './lingo-questions.js';
 const ROUNDS = 10;
 const ADVANCE_DELAY_MS = 650;
 const FAIL_DELAY_MS = 450;
-const WIN_DELAY_MS = 900;
+const WIN_DELAY_MS = 0;
 
 export class LingoGame {
   constructor({ onFinish }) {
@@ -19,6 +19,10 @@ export class LingoGame {
     this.current = null;
     this.runId = 0;
     this.advanceTimer = null;
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
 
     this.root = document.querySelector('#lingo-stage');
     this.progress = document.querySelector('#lingo-progress');
@@ -48,6 +52,10 @@ export class LingoGame {
 
   start() {
     this.runId += 1;
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
     this.active = true;
     this.begun = false;
     this.won = false;
@@ -73,12 +81,115 @@ export class LingoGame {
     this.focus();
   }
 
+  startParty(state, { canPlay = false, onMove = null } = {}) {
+    this.runId += 1;
+    this.active = true;
+    this.begun = true;
+    this.partyMode = true;
+    this.partyOnMove = onMove;
+    this.partyCanPlay = Boolean(canPlay);
+    this.answerLocked = false;
+    this.clearAdvanceTimer();
+    this.deck = Array.isArray(state?.deck) && state.deck.length
+      ? state.deck
+      : this.buildDeck();
+    this.answered = Number.isInteger(state?.answered) ? state.answered : 0;
+    this.won = state?.status === 'won';
+    this.failed = state?.status === 'lost';
+    this.current = this.deck[this.answered] ?? null;
+    this.root.classList.toggle('is-won', this.won);
+    this.root.classList.toggle('is-failed', this.failed);
+    this.updateProgress();
+
+    if (this.won || this.failed) {
+      this.partyCanPlay = false;
+      this.answerLocked = true;
+      this.choices.replaceChildren();
+      this.setMessage(
+        this.won
+          ? 'The party completed the Lingo run.'
+          : 'The party run ended on a wrong answer.',
+        this.won ? 'correct' : 'wrong',
+      );
+    } else {
+      this.renderQuestion();
+    }
+
+    if (this.partyCanPlay) {
+      this.focus();
+    }
+  }
+
+  capturePartyState() {
+    if (!this.partyMode) {
+      return null;
+    }
+
+    return {
+      deck: this.deck,
+      answered: this.answered,
+      status: this.won ? 'won' : this.failed ? 'lost' : 'playing',
+    };
+  }
+
+  applyPartyState(state, { canPlay = false } = {}) {
+    if (!this.partyMode || !state) {
+      return;
+    }
+
+    this.deck = Array.isArray(state.deck) && state.deck.length ? state.deck : this.deck;
+    this.answered = Number.isInteger(state.answered) ? state.answered : 0;
+    this.won = state.status === 'won';
+    this.failed = state.status === 'lost';
+    this.current = this.deck[this.answered] ?? null;
+    this.partyCanPlay = Boolean(canPlay) && !this.won && !this.failed;
+    this.answerLocked = this.won || this.failed;
+    this.root.classList.toggle('is-won', this.won);
+    this.root.classList.toggle('is-failed', this.failed);
+    this.clearAdvanceTimer();
+    this.updateProgress();
+
+    if (this.won || this.failed) {
+      this.choices.replaceChildren();
+      this.setMessage(
+        this.won
+          ? 'The party completed the Lingo run.'
+          : 'The party run ended on a wrong answer.',
+        this.won ? 'correct' : 'wrong',
+      );
+      return;
+    }
+
+    this.renderQuestion();
+
+    if (this.partyCanPlay) {
+      this.focus();
+    }
+  }
+
+  setPartyTurn(canPlay) {
+    if (!this.partyMode) {
+      return;
+    }
+
+    this.partyCanPlay = Boolean(canPlay) && !this.won && !this.failed;
+    this.answerLocked = false;
+
+    if (!this.won && !this.failed) {
+      this.renderQuestion();
+    }
+  }
+
   deactivate() {
     this.runId += 1;
     this.active = false;
     this.begun = false;
     this.won = false;
     this.failed = false;
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
     this.finishing = false;
     this.answerLocked = false;
     this.current = null;
@@ -123,6 +234,12 @@ export class LingoGame {
       label.textContent = choice;
 
       button.append(key, label);
+
+      if (this.partyMode && !this.partyCanPlay) {
+        button.disabled = true;
+        button.setAttribute('aria-disabled', 'true');
+      }
+
       this.choices.append(button);
     }
 
@@ -141,7 +258,7 @@ export class LingoGame {
     this.setMessage('Choose one answer. There is no timer.');
     this.updateProgress();
 
-    if (this.begun) {
+    if (this.begun && (!this.partyMode || this.partyCanPlay)) {
       this.focus();
     }
   }
@@ -153,11 +270,22 @@ export class LingoGame {
       return;
     }
 
+    if (this.partyMode && !this.partyCanPlay) {
+      return;
+    }
+
     this.answer(Number(button.dataset.lingoChoice));
   }
 
   answer(index) {
-    if (!this.active || this.won || this.failed || this.answerLocked || !this.current) {
+    if (
+      !this.active ||
+      this.won ||
+      this.failed ||
+      this.answerLocked ||
+      !this.current ||
+      (this.partyMode && !this.partyCanPlay)
+    ) {
       return;
     }
 
@@ -176,6 +304,42 @@ export class LingoGame {
       button.classList.toggle('is-correct', isCorrect);
       button.classList.toggle('is-wrong', buttonIndex === index && !isCorrect);
       button.setAttribute('aria-disabled', 'true');
+    }
+
+    if (this.partyMode) {
+      const correct = this.current.choices[index] === this.current.answer;
+      this.partyCanPlay = false;
+      this.clearAdvanceTimer();
+
+      if (!correct) {
+        this.failed = true;
+        this.root.classList.add('is-failed');
+        this.setMessage(`Not quite. The answer was “${this.current.answer}”.`, 'wrong');
+      } else {
+        this.answered += 1;
+        this.updateProgress();
+        this.setMessage(`Correct — ${this.answered} of ${ROUNDS}.`, 'correct');
+
+        if (this.answered >= ROUNDS) {
+          this.won = true;
+          this.root.classList.add('is-won');
+        }
+      }
+
+      const status = this.won ? 'won' : this.failed ? 'lost' : 'playing';
+      const delay = this.won ? WIN_DELAY_MS : this.failed ? FAIL_DELAY_MS : ADVANCE_DELAY_MS;
+      const runId = this.runId;
+
+      this.advanceTimer = window.setTimeout(() => {
+        if (this.runId !== runId || !this.active || !this.partyMode) {
+          return;
+        }
+
+        const state = this.capturePartyState();
+        this.partyState = state;
+        this.partyOnMove?.({ state, status });
+      }, delay);
+      return;
     }
 
     if (this.current.choices[index] !== this.current.answer) {

@@ -1,10 +1,16 @@
 import {
+  certificateFileName,
+  downloadCertificate,
+  drawCertificate,
+} from './certificate.js';
+import {
   createManualCode,
   createStage,
   createStageLink,
   makeQrDataUrl,
   normalizeBooth,
   normalizeBoothCode,
+  passSerial,
 } from './qr.js';
 
 const state = {
@@ -18,6 +24,12 @@ const state = {
   copyTimer: null,
   qrCache: new Map(),
   printTimer: null,
+  filter: 'all',
+  layoutEditing: false,
+  certificate: null,
+  dragWidget: null,
+  autoBlock: false,
+  autoBlocking: new Set(),
 };
 
 const el = {};
@@ -25,6 +37,8 @@ const el = {};
 function init() {
   cacheElements();
   bindEvents();
+  initWidgetTools();
+  applySavedLayout();
   applyTheme(document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light');
   loadStorageInfo();
   resumeSession();
@@ -38,7 +52,7 @@ function init() {
     ) {
       loadDashboard({ silent: true });
     }
-  }, 7000);
+  }, 2000);
 }
 
 function cacheElements() {
@@ -58,7 +72,26 @@ function cacheElements() {
   el.refresh = byId('host-refresh');
   el.logout = byId('host-logout');
   el.theme = byId('host-theme');
+  el.layout = byId('host-layout');
+  el.leaderboardLink = byId('host-leaderboard-link');
+  el.filters = byId('host-filters');
+  el.filterButtons = [...document.querySelectorAll('[data-host-filter]')];
+  el.autoBlock = byId('host-auto-block');
   el.summary = byId('host-summary');
+  el.widgets = byId('host-widgets');
+  el.playersList = byId('players-list');
+  el.playersEmpty = byId('players-empty');
+  el.partiesList = byId('parties-list');
+  el.partiesEmpty = byId('parties-empty');
+  el.certificateDialog = byId('certificate-dialog');
+  el.certificateKicker = byId('host-certificate-kicker');
+  el.certificateTitle = byId('host-certificate-title');
+  el.certificateCopy = byId('host-certificate-copy');
+  el.certificateCanvas = byId('host-certificate-canvas');
+  el.certificateDownload = byId('host-certificate-download');
+  el.certificateQrButton = byId('host-certificate-qr-button');
+  el.certificateQrWrap = byId('host-certificate-qr-wrap');
+  el.certificateQr = byId('host-certificate-qr');
   el.leaderboardBody = byId('leaderboard-body');
   el.leaderboardEmpty = byId('leaderboard-empty');
   el.checkpointList = byId('checkpoint-list');
@@ -95,6 +128,42 @@ function bindEvents() {
   el.loginForm.addEventListener('submit', (event) => handleLogin(event));
   el.refresh.addEventListener('click', () => loadDashboard());
   el.logout.addEventListener('click', () => handleLogout());
+  el.layout.addEventListener('click', () => toggleLayout());
+  el.certificateDownload.addEventListener('click', () => downloadHostCertificate());
+  el.certificateQrButton.addEventListener('click', () => generateHostCertificateQr());
+  document.addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-modal]')) {
+      const dialog = event.target.closest('dialog');
+
+      if (dialog) {
+        dialog.close();
+      }
+    }
+  });
+
+  for (const button of el.filterButtons) {
+    button.addEventListener('click', () => setFilter(button.dataset.hostFilter));
+  }
+
+  try {
+    state.autoBlock = window.localStorage.getItem('passhunt.host.autoBlock') === 'on';
+  } catch {
+    state.autoBlock = false;
+  }
+
+  el.autoBlock.checked = state.autoBlock;
+  el.autoBlock.addEventListener('change', () => {
+    state.autoBlock = el.autoBlock.checked;
+
+    try {
+      window.localStorage.setItem(
+        'passhunt.host.autoBlock',
+        state.autoBlock ? 'on' : 'off',
+      );
+    } catch {
+      // The setting still applies for this visit.
+    }
+  });
   el.theme.addEventListener('click', () => {
     applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
   });
@@ -155,6 +224,174 @@ function bindEvents() {
   });
 }
 
+const HOST_LAYOUT_KEY = 'passhunt.host.layout.v2';
+
+function defaultWidgetSpan(widget) {
+  return ['activity', 'studio'].includes(widget.dataset.widget) ? 6 : 12;
+}
+
+function hostWidgets() {
+  return [...document.querySelectorAll('.host-widget')];
+}
+
+function initWidgetTools() {
+  for (const widget of hostWidgets()) {
+    if (widget.querySelector('.host-widget__tools')) {
+      continue;
+    }
+
+    if (!widget.dataset.span) {
+      widget.dataset.span = String(defaultWidgetSpan(widget));
+    }
+
+    const tools = document.createElement('div');
+    tools.className = 'host-widget__tools';
+    const drag = document.createElement('span');
+    drag.className = 'host-widget__drag';
+    drag.draggable = true;
+    drag.title = 'Drag to reorder';
+    drag.textContent = '⠿';
+    const narrower = widgetButton('‹', 'Narrower', () => resizeWidget(widget, -2));
+    const wider = widgetButton('›', 'Wider', () => resizeWidget(widget, 2));
+    const shorter = widgetButton('−', 'Shorter', () => resizeWidgetHeight(widget, -80));
+    const taller = widgetButton('+', 'Taller', () => resizeWidgetHeight(widget, 80));
+    tools.append(drag, narrower, wider, shorter, taller);
+    widget.append(tools);
+
+    drag.addEventListener('dragstart', (event) => {
+      state.dragWidget = widget;
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('text/plain', widget.dataset.widget);
+    });
+    widget.addEventListener('dragover', (event) => {
+      if (state.dragWidget && state.dragWidget !== widget) {
+        event.preventDefault();
+      }
+    });
+    widget.addEventListener('drop', (event) => {
+      if (!state.dragWidget || state.dragWidget === widget) {
+        return;
+      }
+      event.preventDefault();
+      widget.parentNode.insertBefore(state.dragWidget, widget);
+      state.dragWidget = null;
+      saveLayout();
+    });
+    drag.addEventListener('dragend', () => {
+      state.dragWidget = null;
+    });
+  }
+
+  applyWidgetSpans();
+}
+
+function widgetButton(label, title, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'host-widget__button';
+  button.textContent = label;
+  button.title = title;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function resizeWidget(widget, delta) {
+  const current = Number(widget.dataset.span) || defaultWidgetSpan(widget);
+  const span = Math.min(12, Math.max(4, Math.round((current + delta) / 2) * 2));
+  widget.dataset.span = String(span);
+  widget.style.gridColumn = `span ${span}`;
+  saveLayout();
+}
+
+function resizeWidgetHeight(widget, delta) {
+  const current = Number(widget.dataset.height) || widget.getBoundingClientRect().height || 320;
+  const height = Math.min(900, Math.max(220, Math.round(current + delta)));
+  widget.dataset.height = String(height);
+  widget.style.minHeight = `${height}px`;
+  saveLayout();
+}
+
+function toggleLayout() {
+  state.layoutEditing = !state.layoutEditing;
+  el.dashboard.classList.toggle('is-layout-editing', state.layoutEditing);
+  el.layout.setAttribute('aria-pressed', String(state.layoutEditing));
+  el.layout.textContent = state.layoutEditing ? 'Done' : 'Customize';
+}
+
+function applyWidgetSpans() {
+  for (const widget of hostWidgets()) {
+    const span = Number(widget.dataset.span) || defaultWidgetSpan(widget);
+    widget.dataset.span = String(span);
+    widget.style.gridColumn = `span ${span}`;
+    const height = Number(widget.dataset.height);
+
+    if (height) {
+      widget.style.minHeight = `${height}px`;
+    }
+  }
+}
+
+function saveLayout() {
+  const layout = {
+    order: hostWidgets().map((widget) => widget.dataset.widget),
+    spans: Object.fromEntries(
+      hostWidgets().map((widget) => [widget.dataset.widget, widget.dataset.span]),
+    ),
+    heights: Object.fromEntries(
+      hostWidgets()
+        .filter((widget) => widget.dataset.height)
+        .map((widget) => [widget.dataset.widget, widget.dataset.height]),
+    ),
+  };
+
+  try {
+    window.localStorage.setItem(HOST_LAYOUT_KEY, JSON.stringify(layout));
+  } catch {
+    // Layout persistence is a convenience only.
+  }
+}
+
+function applySavedLayout() {
+  let layout = null;
+
+  try {
+    layout = JSON.parse(window.localStorage.getItem(HOST_LAYOUT_KEY) || 'null');
+  } catch {
+    layout = null;
+  }
+
+  if (!layout || typeof layout !== 'object') {
+    applyWidgetSpans();
+    return;
+  }
+
+  for (const widget of hostWidgets()) {
+    const id = widget.dataset.widget;
+    const span = Number(layout.spans?.[id]);
+    const height = Number(layout.heights?.[id]);
+
+    if (Number.isFinite(span)) {
+      widget.dataset.span = String(Math.min(12, Math.max(4, span)));
+    }
+
+    if (Number.isFinite(height)) {
+      widget.dataset.height = String(Math.min(900, Math.max(220, height)));
+    }
+  }
+
+  if (Array.isArray(layout.order)) {
+    for (const id of layout.order) {
+      const widget = document.querySelector(`.host-widget[data-widget="${CSS.escape(id)}"]`);
+
+      if (widget) {
+        el.widgets.append(widget);
+      }
+    }
+  }
+
+  applyWidgetSpans();
+}
+
 async function resumeSession() {
   try {
     const session = await apiRequest('/api/host/session');
@@ -212,6 +449,8 @@ function showLogin(message = '') {
   el.live.hidden = true;
   el.refresh.hidden = true;
   el.logout.hidden = true;
+  el.layout.hidden = true;
+  el.leaderboardLink.hidden = true;
   document.title = 'Pass Hunt — Host Login';
   el.loginError.textContent = message;
 
@@ -226,6 +465,8 @@ function showDashboard() {
   el.live.hidden = false;
   el.refresh.hidden = false;
   el.logout.hidden = false;
+  el.layout.hidden = false;
+  el.leaderboardLink.hidden = false;
   document.title = 'Pass Hunt — Host Control';
 }
 
@@ -336,6 +577,8 @@ async function handleLogout() {
 function renderDashboard(dashboard) {
   renderSummary(dashboard);
   renderLeaderboard(dashboard);
+  renderPlayers(dashboard);
+  renderParties(dashboard);
   renderCheckpoints(dashboard);
   renderActivity(dashboard);
 
@@ -345,11 +588,260 @@ function renderDashboard(dashboard) {
   }
 }
 
+function setFilter(filter) {
+  state.filter = ['all', 'solo', 'party'].includes(filter) ? filter : 'all';
+
+  for (const button of el.filterButtons) {
+    button.classList.toggle('is-active', button.dataset.hostFilter === state.filter);
+  }
+
+  if (state.dashboard) {
+    renderDashboard(state.dashboard);
+  }
+}
+
+function playerMatchesFilter(player) {
+  if (state.filter === 'solo') {
+    return Boolean(player.modes?.solo);
+  }
+
+  if (state.filter === 'party') {
+    return Boolean(player.modes?.party);
+  }
+
+  return true;
+}
+
+function renderPlayers(dashboard) {
+  const players = (dashboard.players || []).filter(playerMatchesFilter);
+  el.playersList.replaceChildren();
+  el.playersEmpty.hidden = players.length > 0;
+
+  for (const player of players) {
+    el.playersList.append(playerCard(player));
+  }
+
+  maybeAutoBlock(players);
+}
+
+function maybeAutoBlock(players) {
+  if (!state.autoBlock) {
+    return;
+  }
+
+  for (const player of players) {
+    if (
+      player.blocked ||
+      Number(player.risk?.score) < 8 ||
+      state.autoBlocking.has(player.id)
+    ) {
+      continue;
+    }
+
+    state.autoBlocking.add(player.id);
+    apiRequest(`/api/host/player/${encodeURIComponent(player.id)}/access`, {
+      method: 'POST',
+      body: {
+        blocked: true,
+        reason: 'Automatically blocked for high-risk activity.',
+      },
+    })
+      .then(() => {
+        showToast(`${player.name} auto-blocked (risk ${player.risk.score}/10)`);
+        loadDashboard({ silent: true });
+      })
+      .catch(() => {
+        state.autoBlocking.delete(player.id);
+      });
+  }
+}
+
+function playerCard(player) {
+  const card = document.createElement('article');
+  card.className = 'host-player-card';
+
+  const identity = document.createElement('div');
+  identity.className = 'host-player-card__identity';
+
+  if (player.hasPhoto) {
+    const photo = document.createElement('a');
+    photo.className = 'host-player-card__photo';
+    photo.href = `/api/host/player/${encodeURIComponent(player.id)}/photo`;
+    photo.target = '_blank';
+    photo.rel = 'noopener';
+    const image = document.createElement('img');
+    image.src = photo.href;
+    image.alt = `${player.name} check-in photo`;
+    image.loading = 'lazy';
+    photo.append(image);
+    identity.append(photo);
+  } else {
+    const placeholder = document.createElement('span');
+    placeholder.className = 'host-player-card__photo host-player-card__photo--initial';
+    placeholder.textContent = String(player.name || '?').trim().charAt(0).toUpperCase();
+    identity.append(placeholder);
+  }
+
+  const name = document.createElement('strong');
+  name.textContent = player.fullName || player.name;
+  const fullName = document.createElement('span');
+  fullName.textContent = player.fullName
+    ? `Display name: ${player.name}`
+    : 'Real full name not set';
+  const account = document.createElement('span');
+  account.textContent = [player.gmail || player.email, player.gmailName]
+    .filter(Boolean)
+    .join(' · ') || 'No Gmail captured';
+  const badges = document.createElement('span');
+  badges.className = 'host-player-card__badges';
+  badges.append(
+    hostBadge(player.modes?.solo ? 'SOLO' : 'NO SOLO'),
+    hostBadge(player.modes?.party ? 'PARTY' : 'NO PARTY'),
+    hostBadge(player.phone || player.fullName ? 'CHECKED IN' : 'CHECK-IN MISSING'),
+  );
+
+  if (player.blocked) {
+    badges.append(hostBadge('BLOCKED'));
+  } else if (Number(player.risk?.score) >= 4) {
+    badges.append(hostBadge(`RISK ${player.risk.score}/10`));
+  }
+
+  identity.append(name, fullName, account, badges);
+
+  const facts = document.createElement('dl');
+  facts.className = 'host-player-card__facts';
+  facts.append(
+    fact('PHONE', player.phone ? phoneLink(player.phone) : '—'),
+    fact('IP', player.presence?.ip || '—'),
+    fact('LOCATION', locationLink(player)),
+    fact('LAST LOGIN', player.lastLoginAt ? formatRelative(player.lastLoginAt) : '—'),
+    fact('LOGINS', String(player.loginCount || 0)),
+    fact(
+      'RISK',
+      player.risk?.flags?.length
+        ? player.risk.flags.join(' · ')
+        : `${player.risk?.score || 0}/10`,
+    ),
+  );
+
+  const actions = document.createElement('div');
+  actions.className = 'host-player-card__actions';
+
+  if (player.soloCertificate) {
+    const certificate = document.createElement('button');
+    certificate.className = 'button button--secondary';
+    certificate.type = 'button';
+    certificate.textContent = 'Solo certificate';
+    certificate.addEventListener('click', () => openPlayerCertificate(player));
+    actions.append(certificate);
+  }
+
+  const access = document.createElement('button');
+  access.className = player.blocked ? 'button button--secondary' : 'button button--quiet';
+  access.type = 'button';
+  access.textContent = player.blocked ? 'Unblock player' : 'Block / log out';
+  access.addEventListener('click', () => setPlayerAccess(player, !player.blocked));
+  actions.append(access);
+
+  card.append(identity, facts, actions);
+  return card;
+}
+
+async function setPlayerAccess(player, blocked) {
+  const action = blocked ? 'block' : 'unblock';
+
+  if (blocked && !window.confirm(`Block ${player.name} and end their app access?`)) {
+    return;
+  }
+
+  try {
+    await apiRequest(`/api/host/player/${encodeURIComponent(player.id)}/access`, {
+      method: 'POST',
+      body: {
+        blocked,
+        reason: blocked ? 'Suspended by event staff.' : '',
+      },
+    });
+    showToast(blocked ? `${player.name} blocked` : `${player.name} unblocked`);
+    await loadDashboard({ silent: true });
+  } catch (error) {
+    showToast(error.message || `Could not ${action} that player.`);
+  }
+}
+
+function hostBadge(label) {
+  const badge = document.createElement('span');
+  badge.className = 'host-badge';
+  badge.textContent = label;
+  return badge;
+}
+
+function fact(label, value) {
+  const item = document.createElement('div');
+  const term = document.createElement('dt');
+  term.textContent = label;
+  const detail = document.createElement('dd');
+  if (value instanceof Node) {
+    detail.append(value);
+  } else {
+    detail.textContent = value;
+  }
+  item.append(term, detail);
+  return item;
+}
+
+function phoneLink(phone) {
+  const link = document.createElement('a');
+  link.href = `tel:${String(phone).replace(/[^\d+]/g, '')}`;
+  link.textContent = phone;
+  return link;
+}
+
+function locationLink(player) {
+  const checkin = player.checkin;
+  const presence = player.presence;
+
+  if (checkin) {
+    const link = document.createElement('a');
+    link.href = `https://www.google.com/maps?q=${checkin.latitude},${checkin.longitude}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = `${checkin.latitude.toFixed(4)}, ${checkin.longitude.toFixed(4)}`;
+    return link;
+  }
+
+  if (presence?.city || presence?.country) {
+    const label = [presence.city, presence.region, presence.country].filter(Boolean).join(', ');
+    const link = document.createElement('a');
+    link.href = `https://www.google.com/maps?q=${encodeURIComponent(label)}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = label;
+    return link;
+  }
+
+  if (presence?.latitude != null && presence?.longitude != null) {
+    const link = document.createElement('a');
+    link.href = `https://www.google.com/maps?q=${presence.latitude},${presence.longitude}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = `${Number(presence.latitude).toFixed(4)}, ${Number(
+      presence.longitude,
+    ).toFixed(4)}`;
+    return link;
+  }
+
+  return '—';
+}
+
 function renderSummary(dashboard) {
   const values = [
     ['PLAYERS', dashboard.totals.players],
+    ['SOLO', dashboard.totals.soloPlayers || 0],
+    ['PARTY PLAYERS', dashboard.totals.partyPlayers || 0],
+    ['LIVE PARTIES', dashboard.totals.lobbies || 0],
+    ['COMPLETED PARTIES', dashboard.totals.partyCompletions || 0],
     ['CHECKPOINTS', dashboard.totals.checkpoints],
-    ['ANSWERS', dashboard.totals.answers],
     ['FULL PASSES', dashboard.totals.fullPasses],
   ];
 
@@ -368,7 +860,7 @@ function renderSummary(dashboard) {
 }
 
 function renderLeaderboard(dashboard) {
-  const players = dashboard.leaderboard;
+  const players = (dashboard.leaderboard || []).filter(playerMatchesFilter);
   el.leaderboardBody.replaceChildren();
   el.leaderboardEmpty.hidden = players.length > 0;
 
@@ -445,6 +937,240 @@ function statusCell(player) {
   badge.textContent = player.hasPass ? 'PASS READY' : 'IN PROGRESS';
   cell.append(badge);
   return cell;
+}
+
+function renderParties(dashboard) {
+  const active = state.filter === 'solo' ? [] : dashboard.lobbies || [];
+  const completed = (dashboard.partyCompletions || []).filter((party) => {
+    if (state.filter === 'solo') {
+      return false;
+    }
+
+    return state.filter !== 'party' || party.members.length > 0;
+  });
+  el.partiesList.replaceChildren();
+  el.partiesEmpty.hidden = active.length + completed.length > 0;
+
+  for (const lobby of active) {
+    el.partiesList.append(activePartyCard(lobby));
+  }
+
+  for (const party of completed) {
+    el.partiesList.append(completedPartyCard(party));
+  }
+}
+
+function activePartyCard(lobby) {
+  const card = document.createElement('article');
+  card.className = 'host-party-card';
+  const head = document.createElement('div');
+  head.className = 'host-party-card__head';
+  const title = document.createElement('strong');
+  title.textContent = lobby.name;
+  const badge = hostBadge('LIVE');
+  head.append(title, badge);
+
+  const code = document.createElement('span');
+  code.className = 'host-party-card__code';
+  code.textContent = `CODE ${lobby.code} · ${lobby.collected}/${lobby.wordsRequired} WORDS`;
+
+  const meta = document.createElement('p');
+  meta.className = 'host-party-card__meta';
+  meta.textContent = `Leader ${lobby.leaderName} · Turn ${lobby.turnPlayerName || '—'} · ${
+    lobby.members
+  } member${lobby.members === 1 ? '' : 's'}${
+    lobby.stage ? ` · ${lobby.stage.title} (${lobby.stage.game})` : ''
+  }`;
+
+  const track = document.createElement('div');
+  track.className = 'host-progress__track';
+  const fill = document.createElement('div');
+  fill.className = 'host-progress__fill';
+  fill.style.width = `${Math.round(
+    (lobby.collected / Math.max(1, lobby.wordsRequired)) * 100,
+  )}%`;
+  track.append(fill);
+
+  card.append(head, code, meta, track);
+  return card;
+}
+
+function completedPartyCard(party) {
+  const card = document.createElement('article');
+  card.className = 'host-party-card host-party-card--complete';
+  const head = document.createElement('div');
+  head.className = 'host-party-card__head';
+  const title = document.createElement('strong');
+  title.textContent = party.name;
+  head.append(title, hostBadge('COMPLETE'));
+
+  const code = document.createElement('span');
+  code.className = 'host-party-card__code';
+  code.textContent = `CODE ${party.code} · ${formatRelative(party.completedAt)}`;
+
+  const words = document.createElement('p');
+  words.className = 'host-party-card__words';
+  words.textContent = party.words.join(' · ');
+
+  const members = document.createElement('div');
+  members.className = 'host-party-card__members';
+
+  for (const member of party.members) {
+    const row = document.createElement('div');
+    row.className = 'host-party-card__member';
+    const name = document.createElement('span');
+    name.textContent = member.name;
+    const download = document.createElement('button');
+    download.className = 'button button--secondary';
+    download.type = 'button';
+    download.textContent = 'Download';
+    download.addEventListener('click', () => openPartyCertificate(party, member));
+    const qr = document.createElement('button');
+    qr.className = 'button button--quiet';
+    qr.type = 'button';
+    qr.textContent = 'QR';
+    qr.addEventListener('click', () =>
+      openPartyCertificate(party, member, { showQr: true }),
+    );
+    row.append(name, download, qr);
+    members.append(row);
+  }
+
+  card.append(head, code, words, members);
+  return card;
+}
+
+async function openPlayerCertificate(player) {
+  const certificate = player.soloCertificate;
+
+  if (!certificate) {
+    showToast('This player has not completed a solo pass yet.');
+    return;
+  }
+
+  const stages = certificate.stages?.length
+    ? certificate.stages
+    : Object.entries(player.codes || {}).map(([booth, code]) => ({ id: booth, code }));
+  const serial = passSerial(stages, 'solo');
+  await showHostCertificate({
+    mode: 'solo',
+    name: player.fullName || player.name,
+    words: certificate.words,
+    date: certificate.completedAt,
+    serial,
+    stages,
+  });
+}
+
+async function openPartyCertificate(party, member, { showQr = false } = {}) {
+  const stages = party.collected.map((entry) => ({
+    id: entry.booth,
+    code: entry.code,
+  }));
+  const serial = passSerial(stages, 'party');
+  const profile = (state.dashboard?.players || []).find(
+    (player) => player.id === member.id,
+  );
+  await showHostCertificate({
+    mode: 'party',
+    name: profile?.fullName || member.name,
+    words: party.words,
+    date: party.completedAt,
+    serial,
+    stages,
+    partyName: party.name,
+    partyCode: party.code,
+  });
+
+  if (showQr) {
+    await generateHostCertificateQr();
+  }
+}
+
+async function showHostCertificate(data) {
+  state.certificate = data;
+  const date = new Date(data.date);
+  const label = Number.isNaN(date.getTime())
+    ? new Date()
+    : date;
+  el.certificateKicker.textContent =
+    data.mode === 'party' ? 'PARTY CERTIFICATE' : 'SOLO CERTIFICATE';
+  el.certificateTitle.textContent =
+    data.mode === 'party' ? 'Party pass certificate' : 'Solo pass certificate';
+  el.certificateCopy.textContent = `${
+    data.mode === 'party' ? 'Party' : 'Solo'
+  } certificate for ${data.name} · ${formatDate(label)}${
+    data.partyCode ? ` · Party ${data.partyCode}` : ''
+  }`;
+  el.certificateQrWrap.hidden = true;
+
+  await drawCertificate(el.certificateCanvas, {
+    name: data.name,
+    date: label,
+    serial: data.serial,
+    words: data.words,
+    mode: data.mode,
+    partyName: data.partyName || '',
+    partyCode: data.partyCode || '',
+  });
+
+  if (!el.certificateDialog.open) {
+    el.certificateDialog.showModal();
+  }
+}
+
+async function downloadHostCertificate() {
+  if (!state.certificate) {
+    return;
+  }
+
+  try {
+    await downloadCertificate(
+      el.certificateCanvas,
+      certificateFileName(state.certificate.serial, state.certificate.mode),
+    );
+  } catch (error) {
+    showToast(error.message || 'The certificate could not be downloaded.');
+  }
+}
+
+async function generateHostCertificateQr() {
+  if (!state.certificate) {
+    return;
+  }
+
+  const data = state.certificate;
+  const payload = {
+    v: 1,
+    mode: data.mode,
+    name: data.name,
+    date: new Date(data.date).toISOString(),
+    serial: data.serial,
+    words: data.words,
+    partyName: data.partyName || '',
+    partyCode: data.partyCode || '',
+  };
+
+  try {
+    const signed = await apiRequest('/api/host/certificate/sign', {
+      method: 'POST',
+      body: payload,
+    });
+
+    if (!signed?.token) {
+      throw new Error('The certificate link could not be signed.');
+    }
+
+    const url = new URL('/certificate.html', window.location.origin);
+    url.hash = signed.token;
+    el.certificateQr.src = await makeQrDataUrl(url.toString(), {
+      cellSize: 5,
+      margin: 3,
+    });
+    el.certificateQrWrap.hidden = false;
+  } catch (error) {
+    showToast(error.message || 'The QR code could not be generated.');
+  }
 }
 
 function renderCheckpoints(dashboard) {
@@ -1345,6 +2071,20 @@ function formatClock(value) {
     minute: '2-digit',
     second: '2-digit',
     hour12: true,
+  });
+}
+
+function formatDate(value) {
+  const date = new Date(value);
+
+  if (Number.isNaN(date.getTime())) {
+    return '—';
+  }
+
+  return date.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
   });
 }
 

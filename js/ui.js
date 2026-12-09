@@ -95,6 +95,19 @@ export class WordleView {
     }
   }
 
+  showGuess(rowIndex, word, result) {
+    this.renderGuess(rowIndex, word);
+    const row = this.rows[rowIndex];
+
+    if (!row) {
+      return;
+    }
+
+    [...row.children].forEach((tile, column) => {
+      this.#setTileState(tile, result[column]);
+    });
+  }
+
   async revealGuess(rowIndex, word, result) {
     this.#ensureRow(rowIndex);
     const tiles = [...this.rows[rowIndex].children];

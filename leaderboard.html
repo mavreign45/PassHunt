@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta
+      name="description"
+      content="Pass Hunt live leaderboard for solo hunters and party teams."
+    />
+    <meta name="theme-color" content="#f5f5f1" />
+    <title>Pass Hunt Leaderboard</title>
+    <link rel="icon" href="/assets/hampy-64.png" type="image/png" sizes="64x64" />
+    <link rel="apple-touch-icon" href="/assets/hampy-180.png" />
+    <link rel="stylesheet" href="/css/styles.css" />
+    <link rel="stylesheet" href="/css/host.css" />
+    <script type="module" src="/js/leaderboard.js"></script>
+  </head>
+  <body class="host-page leaderboard-page">
+    <header class="host-bar">
+      <a class="wordmark host-wordmark" href="/">
+        <span class="wordmark__mark"></span>
+        PASS HUNT <span class="host-wordmark__tag">/ LEADERBOARD</span>
+      </a>
+      <div class="host-bar__actions">
+        <span class="host-live" id="leaderboard-live">
+          <span class="live-dot"></span>
+          <span id="leaderboard-updated">Live</span>
+        </span>
+        <a class="button button--secondary host-bar__button" href="/host">Host panel</a>
+      </div>
+    </header>
+
+    <main class="leaderboard-main">
+      <div class="leaderboard-head">
+        <div>
+          <p class="eyebrow">LIVE RESULTS</p>
+          <h1>Pass Hunt leaderboard</h1>
+          <p id="leaderboard-note">Waiting for the host session…</p>
+        </div>
+        <div class="host-filters" aria-label="Leaderboard view">
+          <span class="host-filters__label">VIEW</span>
+          <button class="host-filter is-active" type="button" data-leaderboard-filter="all">
+            Everyone
+          </button>
+          <button class="host-filter" type="button" data-leaderboard-filter="solo">Solo</button>
+          <button class="host-filter" type="button" data-leaderboard-filter="party">Party</button>
+        </div>
+      </div>
+
+      <section class="host-panel" aria-labelledby="solo-board-title">
+        <div class="host-panel__head">
+          <div>
+            <p class="eyebrow">SOLO HUNTERS</p>
+            <h2 id="solo-board-title">Personal pass leaderboard</h2>
+          </div>
+          <span class="host-panel__note">Words first · fewer tries · faster time</span>
+        </div>
+        <div class="host-table-wrap">
+          <table class="host-table host-table--leaderboard">
+            <thead>
+              <tr>
+                <th scope="col">#</th>
+                <th scope="col">Player</th>
+                <th scope="col">Mode</th>
+                <th scope="col">Pass progress</th>
+                <th scope="col">Tries</th>
+                <th scope="col">Time</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody id="leaderboard-page-body"></tbody>
+          </table>
+        </div>
+        <p class="host-empty" id="leaderboard-page-empty" hidden>
+          No solo leaderboard entries yet.
+        </p>
+      </section>
+
+      <section class="host-panel" id="party-board-panel" aria-labelledby="party-board-title">
+        <div class="host-panel__head">
+          <div>
+            <p class="eyebrow">PARTY TEAMS</p>
+            <h2 id="party-board-title">Completed party passes</h2>
+          </div>
+          <span class="host-panel__note">Newest completions first</span>
+        </div>
+        <div class="host-party-list" id="leaderboard-parties"></div>
+        <p class="host-empty" id="leaderboard-parties-empty" hidden>
+          No completed party passes yet.
+        </p>
+      </section>
+
+      <p class="word-form__error" id="leaderboard-error" role="alert"></p>
+    </main>
+  </body>
+</html>

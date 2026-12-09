@@ -1,13 +1,28 @@
 import {
   abandonAttempt,
   buildDashboard,
+  closeLobby,
+  createLobby,
+  currentLobbyForPlayer,
   findBoothByCode,
+  findLobbyByCode,
   finishAttempt,
+  finishLobbyStage,
+  joinLobby,
+  leaveLobby,
+  moveLobbyGame,
   normalizeStore,
+  passLobbyTurn,
   playerProgress,
+  profileIdFromPlayerId,
+  publicLobby,
   recordGuess,
+  recordPlayerPresence,
   registerBooth,
+  selectLobbyStage,
+  setPlayerCheckin,
   startAttempt,
+  startLobbyStage,
 } from './worker/engine.js';
 import {
   bearerToken,
@@ -29,7 +44,7 @@ import {
 } from './worker/http.js';
 
 const HOST_SESSION_SECONDS = 12 * 60 * 60;
-const AUTH_CACHE_MS = 60 * 1000;
+const AUTH_CACHE_MS = 5 * 60 * 1000;
 const MUSIC_FILES = [
   'BlankSpace.mp3',
   'BreakFree.mp3',
@@ -289,7 +304,7 @@ async function getPlayerUser(request, env) {
   const user = await ensureProfile(env, authUser);
   playerAuthCache.set(cacheKey, {
     user,
-    expiresAt: Date.now() + AUTH_CACHE_MS,
+    expiresAt: Date.now() + AUTH_CACHE_MS * (0.9 + Math.random() * 0.2),
   });
 
   if (playerAuthCache.size > 1000) {
@@ -311,12 +326,77 @@ async function requirePlayer(request, env) {
     return { error: json({ error: 'Please sign in first.' }, 401) };
   }
 
+  const row = await getStateRowCached(env);
+  const store = normalizeStore(row?.state || {});
+
+  if (store.players[user.playerId]?.blockedAt) {
+    return {
+      error: json(
+        {
+          error:
+            'This account has been suspended by the host. Contact event staff.',
+        },
+        403,
+      ),
+    };
+  }
+
   return { user };
 }
+
+const STATE_CACHE_MS = 500;
+let stateCache = null;
+let stateCachePromise = null;
+let stateCacheGeneration = 0;
 
 async function getStateRow(env) {
   const { data } = await rest(env, 'app_state?id=eq.1&select=state,updated_at');
   return data?.[0] || null;
+}
+
+function rememberStateRow(env, row) {
+  stateCacheGeneration += 1;
+  stateCache = {
+    envUrl: env.SUPABASE_URL,
+    row,
+    at: Date.now(),
+  };
+  return row;
+}
+
+// Polling and dashboard reads are safe to serve from a very short isolate
+// cache. Concurrent cache misses share one Supabase read, and mutations always
+// use getStateRow() and refresh this cache after a successful write.
+async function getStateRowCached(env) {
+  if (
+    stateCache &&
+    stateCache.envUrl === env.SUPABASE_URL &&
+    Date.now() - stateCache.at < STATE_CACHE_MS
+  ) {
+    return stateCache.row;
+  }
+
+  if (stateCachePromise?.envUrl === env.SUPABASE_URL) {
+    return stateCachePromise.promise;
+  }
+
+  const generation = stateCacheGeneration;
+  const promise = getStateRow(env)
+    .then((row) => {
+      if (generation !== stateCacheGeneration && stateCache?.row) {
+        return stateCache.row;
+      }
+
+      return rememberStateRow(env, row);
+    })
+    .finally(() => {
+      if (stateCachePromise?.promise === promise) {
+        stateCachePromise = null;
+      }
+    });
+
+  stateCachePromise = { envUrl: env.SUPABASE_URL, promise };
+  return promise;
 }
 
 async function saveStateRow(env, state, expectedUpdatedAt) {
@@ -364,6 +444,10 @@ async function mutateState(env, mutator) {
     const saved = await saveStateRow(env, store, row?.updated_at || null);
 
     if (saved) {
+      rememberStateRow(env, {
+        state: store,
+        updated_at: saved.updated_at || now(),
+      });
       return result;
     }
 
@@ -597,6 +681,33 @@ async function handleAuthRegister(request, env) {
   });
 }
 
+function requestPresence(request) {
+  const cf = request.cf || {};
+  const ip =
+    request.headers.get('cf-connecting-ip') ||
+    request.headers.get('x-real-ip') ||
+    String(request.headers.get('x-forwarded-for') || '')
+      .split(',')[0]
+      .trim() ||
+    '';
+  const latitude = Number(cf.latitude);
+  const longitude = Number(cf.longitude);
+
+  return {
+    ip: String(ip).replace(/^::ffff:/, '').slice(0, 64),
+    userAgent: String(request.headers.get('user-agent') || '').slice(0, 400),
+    city: cf.city || null,
+    region: cf.region || null,
+    country: cf.country || null,
+    latitude: Number.isFinite(latitude) ? latitude : null,
+    longitude: Number.isFinite(longitude) ? longitude : null,
+    timezone: cf.timezone || null,
+    asn: cf.asn || null,
+    colo: cf.colo || null,
+    source: cf.city ? 'cloudflare' : 'request',
+  };
+}
+
 async function handleAuthMe(request, env) {
   const user = await getPlayerUser(request, env);
 
@@ -604,14 +715,80 @@ async function handleAuthMe(request, env) {
     return json({ authenticated: false });
   }
 
-  const row = await getStateRow(env);
-  const store = normalizeStore(row?.state || {});
+  const currentRow = await getStateRowCached(env);
+  const currentStore = normalizeStore(currentRow?.state || {});
+
+  if (currentStore.players[user.playerId]?.blockedAt) {
+    return json({
+      authenticated: false,
+      blocked: true,
+      error: 'This account has been suspended by the host. Contact event staff.',
+    });
+  }
+
+  const result = await mutateState(env, (store) => {
+    const player = recordPlayerPresence(store, user, requestPresence(request));
+    return {
+      store,
+      profile: {
+        phone: player?.phone || '',
+        fullName: player?.fullName || '',
+        gmail: player?.gmail || '',
+        gmailName: player?.gmailName || '',
+        checkin: player?.checkin || null,
+        photo: Boolean(player?.checkinPhoto),
+      },
+    };
+  });
 
   return json({
     authenticated: true,
     user: publicUser(user),
-    progress: playerProgress(store, user.playerId),
+    profile: result.profile,
+    progress: playerProgress(result.store, user.playerId),
   });
+}
+
+async function handleProfileCheckin(request, env, user) {
+  const body = await readJson(request);
+  const photo = String(body.photo || '');
+
+  if (photo && !isProfilePicture(photo)) {
+    return json({ error: 'The check-in photo is not valid.' }, 400);
+  }
+
+  const result = await mutateState(env, (store) => {
+    const outcome = setPlayerCheckin(store, user, {
+      phone: body.phone,
+      fullName: body.fullName,
+      gmail: body.gmail,
+      gmailName: body.gmailName,
+      location: body.location,
+      photo,
+    });
+
+    if (outcome.error) {
+      return outcome;
+    }
+
+    return {
+      ok: true,
+      profile: {
+        phone: outcome.player.phone || '',
+        fullName: outcome.player.fullName || '',
+        gmail: outcome.player.gmail || '',
+        gmailName: outcome.player.gmailName || '',
+        checkin: outcome.player.checkin || null,
+        photo: Boolean(outcome.player.checkinPhoto),
+      },
+    };
+  });
+
+  if (result.error) {
+    return json({ error: result.message || 'That check-in is not valid.' }, result.error);
+  }
+
+  return json(result);
 }
 
 async function handleProfilePhoto(request, env, user) {
@@ -625,7 +802,7 @@ async function handleProfilePhoto(request, env, user) {
   const updated = await updateProfile(env, user.id, { picture });
   playerAuthCache.clear();
   const updatedUser = profileToUser(updated);
-  const row = await getStateRow(env);
+  const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
 
   return json({
@@ -756,6 +933,151 @@ async function handleStageAbandon(request, env, user) {
   return json({ ok: true, status: result.attempt.status });
 }
 
+function lobbyJson(result, user) {
+  if (result.error) {
+    return json(
+      { error: result.message || 'The party request could not be completed.' },
+      result.error,
+    );
+  }
+
+  return json({
+    ok: true,
+    lobby: publicLobby(result.lobby, user.playerId),
+    earnedWord: result.earnedWord || null,
+    status: result.status || null,
+    closed: Boolean(result.closed),
+    existing: Boolean(result.existing),
+  });
+}
+
+async function handleLobbyCreate(request, env, user) {
+  const body = await readJson(request);
+  const result = await mutateState(env, (store) =>
+    createLobby(store, {
+      playerId: user.playerId,
+      playerName: user.name,
+      name: body.name,
+      passPhrase: body.passPhrase,
+      fallbackPassPhrase: user.passPhrase,
+    }),
+  );
+
+  return lobbyJson(result, user);
+}
+
+async function handleLobbyJoin(request, env, user) {
+  const body = await readJson(request);
+  const result = await mutateState(env, (store) =>
+    joinLobby(store, {
+      code: body.code,
+      playerId: user.playerId,
+      playerName: user.name,
+    }),
+  );
+
+  return lobbyJson(result, user);
+}
+
+async function handleLobbyCurrent(request, env, user) {
+  const row = await getStateRowCached(env);
+  const store = normalizeStore(row?.state || {});
+  const lobby = currentLobbyForPlayer(store, user.playerId);
+
+  return json({
+    ok: true,
+    lobby: lobby ? publicLobby(lobby, user.playerId) : null,
+  });
+}
+
+async function handleLobbyGet(request, env, user, code) {
+  const row = await getStateRowCached(env);
+  const store = normalizeStore(row?.state || {});
+  const lobby = findLobbyByCode(store, code);
+
+  if (!lobby) {
+    return json({ error: 'That party could not be found.' }, 404);
+  }
+
+  if (!lobby.members.some((member) => member.playerId === user.playerId)) {
+    return json({ error: 'You are not a member of that party.' }, 403);
+  }
+
+  const since = new URL(request.url).searchParams.get('since');
+
+  if (since !== null && Number(since) === Number(lobby.version)) {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        ...SECURITY_HEADERS,
+        'Cache-Control': 'no-store',
+      },
+    });
+  }
+
+  return json({ ok: true, lobby: publicLobby(lobby, user.playerId) });
+}
+
+async function handleLobbyAction(request, env, user, code, action) {
+  const body =
+    action === 'pass' || action === 'leave' || action === 'close'
+      ? {}
+      : await readJson(request);
+  const result = await mutateState(env, (store) => {
+    if (action === 'select') {
+      return selectLobbyStage(store, {
+        code,
+        playerId: user.playerId,
+        booth: body.booth,
+      });
+    }
+
+    if (action === 'start') {
+      return startLobbyStage(store, {
+        code,
+        playerId: user.playerId,
+        word: body.word,
+        category: body.category,
+        gameState: body.gameState,
+      });
+    }
+
+    if (action === 'move') {
+      return moveLobbyGame(store, {
+        code,
+        playerId: user.playerId,
+        version: body.version,
+        state: body.state,
+        status: body.status,
+        tries: body.tries,
+        foundWord: body.foundWord,
+      });
+    }
+
+    if (action === 'finish') {
+      return finishLobbyStage(store, {
+        code,
+        playerId: user.playerId,
+        won: body.won,
+        tries: body.tries,
+        foundWord: body.foundWord,
+      });
+    }
+
+    if (action === 'pass') {
+      return passLobbyTurn(store, { code, playerId: user.playerId });
+    }
+
+    if (action === 'leave') {
+      return leaveLobby(store, { code, playerId: user.playerId });
+    }
+
+    return closeLobby(store, { code, playerId: user.playerId });
+  });
+
+  return lobbyJson(result, user);
+}
+
 async function handleBoothRegister(request, env) {
   const body = await readJson(request);
   const result = await mutateState(env, (store) => {
@@ -848,15 +1170,247 @@ async function handleHostLogin(request, env) {
   );
 }
 
+function certificateSecret(env) {
+  return String(env.HOST_COOKIE_SECRET || env.HOST_PASSWORD || 'pass-hunt');
+}
+
+function base64UrlEncode(value) {
+  const bytes =
+    value instanceof Uint8Array ? value : new TextEncoder().encode(String(value));
+  let binary = '';
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+async function certificateHmac(env, value) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(certificateSecret(env)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  );
+  const signature = await crypto.subtle.sign(
+    'HMAC',
+    key,
+    new TextEncoder().encode(String(value)),
+  );
+  return base64UrlEncode(new Uint8Array(signature));
+}
+
+function normalizeCertificatePayload(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null;
+  }
+
+  const name = String(value.name || '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+  const words = Array.isArray(value.words)
+    ? value.words
+        .map((word) => String(word || '').trim().toLowerCase())
+        .filter((word) => /^[a-z]{1,24}$/.test(word))
+        .slice(0, 5)
+    : [];
+  const date = new Date(value.date);
+
+  if (!name || words.length !== 5 || Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  return {
+    v: 1,
+    mode: value.mode === 'party' ? 'party' : 'solo',
+    name,
+    date: date.toISOString(),
+    serial: String(value.serial || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 32),
+    words,
+    partyName: String(value.partyName || '')
+      .replace(/[<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 80),
+    partyCode: String(value.partyCode || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 12),
+  };
+}
+
+async function certificateToken(env, certificate) {
+  const encoded = base64UrlEncode(JSON.stringify(certificate));
+  return `${encoded}.${await certificateHmac(env, encoded)}`;
+}
+
+async function verifyCertificateToken(env, token) {
+  const [encoded, signature] = String(token || '').split('.');
+
+  if (!encoded || !signature) {
+    return null;
+  }
+
+  const expected = await certificateHmac(env, encoded);
+
+  if (expected.length !== signature.length) {
+    return null;
+  }
+
+  let difference = 0;
+  for (let index = 0; index < expected.length; index += 1) {
+    difference |= expected.charCodeAt(index) ^ signature.charCodeAt(index);
+  }
+
+  if (difference !== 0) {
+    return null;
+  }
+
+  try {
+    const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    return normalizeCertificatePayload(
+      JSON.parse(new TextDecoder().decode(bytes)),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function handleHostCertificateSign(request, env) {
+  const body = await readJson(request);
+  const certificate = normalizeCertificatePayload(body);
+
+  if (!certificate) {
+    return json({ error: 'The certificate details are not valid.' }, 400);
+  }
+
+  return json({ token: await certificateToken(env, certificate) });
+}
+
+async function handleCertificateVerify(request, env) {
+  const body = await readJson(request);
+  const certificate = await verifyCertificateToken(env, String(body.token || ''));
+
+  if (!certificate) {
+    return json({ error: 'That certificate link is not valid.' }, 403);
+  }
+
+  return json({ certificate });
+}
+
 async function handleHostDashboard(request, env) {
-  const row = await getStateRow(env);
+  const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
   const dashboard = buildDashboard(store, env);
   return json(dashboard);
 }
 
+async function handleHostPlayerAccess(request, env, playerId) {
+  const body = await readJson(request);
+  const result = await mutateState(env, (store) => {
+    const player = store.players[playerId];
+
+    if (!player) {
+      return { error: 404, message: 'That player could not be found.' };
+    }
+
+    if (body.blocked) {
+      player.blockedAt = now();
+      player.blockedReason =
+        String(body.reason || 'Suspended by event staff.')
+          .replace(/[<>]/g, '')
+          .trim()
+          .slice(0, 160) || 'Suspended by event staff.';
+    } else {
+      delete player.blockedAt;
+      delete player.blockedReason;
+    }
+
+    return {
+      ok: true,
+      player: {
+        id: player.id,
+        blocked: Boolean(player.blockedAt),
+        blockedReason: player.blockedReason || '',
+      },
+    };
+  });
+
+  if (result.error) {
+    return json({ error: result.message }, result.error);
+  }
+
+  return json(result);
+}
+
+async function handlePlayerPicture(env, viewerId, playerId) {
+  if (viewerId !== playerId) {
+    const row = await getStateRowCached(env);
+    const store = normalizeStore(row?.state || {});
+    const lobby = currentLobbyForPlayer(store, viewerId);
+
+    if (!lobby?.members.some((member) => member.playerId === playerId)) {
+      return json({ error: 'No profile picture found.' }, 404);
+    }
+  }
+
+  const profileId = profileIdFromPlayerId(playerId);
+  const profile = profileId ? await getProfile(env, profileId) : null;
+  const picture = String(profile?.picture ?? '');
+
+  if (/^https:\/\//i.test(picture)) {
+    return new Response(null, {
+      status: 302,
+      headers: { Location: picture, 'Cache-Control': 'private, max-age=300' },
+    });
+  }
+
+  const match = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/=]+)$/i.exec(picture);
+
+  if (!match) {
+    return json({ error: 'No profile picture found.' }, 404);
+  }
+
+  const bytes = Uint8Array.from(atob(match[2]), (character) => character.charCodeAt(0));
+
+  return new Response(bytes, {
+    headers: {
+      'Content-Type': `image/${match[1].toLowerCase()}`,
+      'Cache-Control': 'private, max-age=300',
+    },
+  });
+}
+
+async function handleHostPlayerPhoto(request, env, playerId) {
+  const row = await getStateRowCached(env);
+  const store = normalizeStore(row?.state || {});
+  const photo = store.players[playerId]?.checkinPhoto || '';
+  const match = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/=]+)$/i.exec(
+    String(photo),
+  );
+
+  if (!match) {
+    return json({ error: 'No check-in photo found.' }, 404);
+  }
+
+  const bytes = Uint8Array.from(atob(match[2]), (character) =>
+    character.charCodeAt(0),
+  );
+
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      ...SECURITY_HEADERS,
+      'Content-Type': `image/${match[1].toLowerCase()}`,
+      'Cache-Control': 'private, max-age=60',
+    },
+  });
+}
+
 async function handleHostDiagnostics(request, env) {
-  const row = await getStateRow(env);
+  const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
   const profiles = await countProfiles(env);
 
@@ -880,7 +1434,7 @@ async function handleHostDiagnostics(request, env) {
 }
 
 async function handleBoothLookup(request, env, url) {
-  const row = await getStateRow(env);
+  const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
   const booth = findBoothByCode(store, url.searchParams.get('code'));
 
@@ -948,6 +1502,39 @@ async function handleApi(request, env, url) {
     return handleHostDashboard(request, env);
   }
 
+  if (request.method === 'POST' && url.pathname === '/api/host/certificate/sign') {
+    if (!(await getHostSession(request, env))) {
+      return json({ error: 'Host login required.' }, 401);
+    }
+    return handleHostCertificateSign(request, env);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/certificate/verify') {
+    return handleCertificateVerify(request, env);
+  }
+
+  const hostPhotoMatch = /^\/api\/host\/player\/([A-Za-z0-9_-]{1,40})\/photo$/.exec(
+    url.pathname,
+  );
+
+  if (request.method === 'GET' && hostPhotoMatch) {
+    if (!(await getHostSession(request, env))) {
+      return json({ error: 'Host login required.' }, 401);
+    }
+    return handleHostPlayerPhoto(request, env, hostPhotoMatch[1]);
+  }
+
+  const hostAccessMatch = /^\/api\/host\/player\/([A-Za-z0-9_-]{1,40})\/access$/.exec(
+    url.pathname,
+  );
+
+  if (request.method === 'POST' && hostAccessMatch) {
+    if (!(await getHostSession(request, env))) {
+      return json({ error: 'Host login required.' }, 401);
+    }
+    return handleHostPlayerAccess(request, env, hostAccessMatch[1]);
+  }
+
   if (request.method === 'GET' && url.pathname === '/api/host/diagnostics') {
     if (!(await getHostSession(request, env))) {
       return json({ error: 'Host login required.' }, 401);
@@ -972,12 +1559,24 @@ async function handleApi(request, env, url) {
     return player.error;
   }
 
+  const playerPictureMatch = /^\/api\/players\/(P-[A-Za-z0-9_-]{1,40})\/picture$/.exec(
+    url.pathname,
+  );
+
+  if (request.method === 'GET' && playerPictureMatch) {
+    return handlePlayerPicture(env, player.user.playerId, playerPictureMatch[1]);
+  }
+
   if (request.method === 'POST' && url.pathname === '/api/profile/photo') {
     return handleProfilePhoto(request, env, player.user);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/profile/passphrase') {
     return handleProfilePassPhrase(request, env, player.user);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/profile/checkin') {
+    return handleProfileCheckin(request, env, player.user);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/profile/reset') {
@@ -998,6 +1597,36 @@ async function handleApi(request, env, url) {
 
   if (request.method === 'POST' && url.pathname === '/api/stages/abandon') {
     return handleStageAbandon(request, env, player.user);
+  }
+
+  if (request.method === 'GET' && url.pathname === '/api/lobbies/current') {
+    return handleLobbyCurrent(request, env, player.user);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/lobbies') {
+    return handleLobbyCreate(request, env, player.user);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/lobbies/join') {
+    return handleLobbyJoin(request, env, player.user);
+  }
+
+  const lobbyRoute =
+    /^\/api\/lobbies\/([A-Za-z0-9]{4,12})(?:\/(select|start|finish|move|pass|leave|close))?$/.exec(
+      url.pathname,
+    );
+
+  if (lobbyRoute) {
+    const code = lobbyRoute[1];
+    const action = lobbyRoute[2] || '';
+
+    if (request.method === 'GET' && !action) {
+      return handleLobbyGet(request, env, player.user, code);
+    }
+
+    if (request.method === 'POST' && action) {
+      return handleLobbyAction(request, env, player.user, code, action);
+    }
   }
 
   return json({ error: 'API route not found.' }, 404);
@@ -1024,7 +1653,20 @@ function safeAssetPath(pathname) {
     return '/host.html';
   }
 
-  if (decoded === '/index.html' || decoded === '/host.html') {
+  if (decoded === '/leaderboard' || decoded === '/leaderboard/') {
+    return '/leaderboard.html';
+  }
+
+  if (decoded === '/certificate' || decoded === '/certificate/') {
+    return '/certificate.html';
+  }
+
+  if (
+    decoded === '/index.html' ||
+    decoded === '/host.html' ||
+    decoded === '/leaderboard.html' ||
+    decoded === '/certificate.html'
+  ) {
     return decoded;
   }
 

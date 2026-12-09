@@ -57,6 +57,7 @@ export async function drawCertificate(canvas, data = {}) {
   drawFrame(context);
   drawHeader(context, data);
   drawBody(context, data);
+  drawMode(context, data);
   drawFooter(context, data);
 
   return canvas;
@@ -83,11 +84,12 @@ export function downloadCertificate(canvas, filename = 'Pass-Hunt-Certificate.pn
   });
 }
 
-export function certificateFileName(serial) {
+export function certificateFileName(serial, mode = 'solo') {
   const suffix = String(serial || '')
     .replace(/[^A-Za-z0-9-]+/g, '')
     .slice(0, 24);
-  return `Pass-Hunt-Certificate${suffix ? `-${suffix}` : ''}.png`;
+  const kind = mode === 'party' ? 'Party' : 'Solo';
+  return `Pass-Hunt-${kind}-Certificate${suffix ? `-${suffix}` : ''}.png`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -384,7 +386,7 @@ function drawHeader(context, data) {
 
   context.fillStyle = BURGUNDY;
   context.font = F.display(600, 15);
-  drawTracked(context, `No. ${String(data.serial || 'PH-000000')}`, W - 190, 182, 3, 'right');
+  drawTracked(context, `No. ${String(data.serial || 'PH-S-000000')}`, W - 190, 182, 3, 'right');
 
   context.textAlign = 'center';
   let size = 100;
@@ -463,9 +465,22 @@ function drawBody(context, data) {
 
   drawOrnamentRule(context, CX, 596, 380);
 
+  const isParty =
+    data.mode === 'party' || Boolean(String(data.partyName || '').trim());
+  const summary = isParty
+    ? 'completed the shared hunt and assembled the party\'s five-word Pass sentence'
+    : 'completed the solo hunt and assembled the five-word Pass sentence';
+
   context.fillStyle = MUTED;
-  context.font = F.body('italic', 27);
-  context.fillText('assembled the five-word Pass sentence', CX, 652);
+  let summarySize = 27;
+  context.font = F.body('italic', summarySize);
+
+  while (context.measureText(summary).width > 1080 && summarySize > 20) {
+    summarySize -= 1;
+    context.font = F.body('italic', summarySize);
+  }
+
+  context.fillText(summary, CX, 652);
 
   drawSentence(context, data.words);
 }
@@ -486,6 +501,27 @@ function drawSentence(context, words) {
   });
 
   drawOrnamentRule(context, CX, startY + (lines.length - 1) * lineHeight + 46, 130);
+}
+
+function drawMode(context, data) {
+  const partyName = String(data.partyName || '').trim();
+  const partyCode = String(data.partyCode || '').trim().toUpperCase();
+  const isParty = data.mode === 'party' || Boolean(partyName);
+  const label = isParty
+    ? `PARTY PASS${partyName ? ` · ${partyName}` : ''}${partyCode ? ` · ${partyCode}` : ''}`
+    : 'SOLO PASS';
+  let size = 15;
+
+  context.textAlign = 'center';
+  context.fillStyle = isParty ? BURGUNDY : GOLD_DARK;
+  context.font = F.display(600, size);
+
+  while (context.measureText(label).width > 860 && size > 10) {
+    size -= 1;
+    context.font = F.display(600, size);
+  }
+
+  drawTracked(context, label, CX, 404, 3, 'center');
 }
 
 /* ------------------------------------------------------------------ */

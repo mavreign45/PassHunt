@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex" />
+    <meta
+      name="description"
+      content="Download a Pass Hunt completion certificate."
+    />
+    <meta name="theme-color" content="#f5f5f1" />
+    <title>Pass Hunt Certificate</title>
+    <link rel="icon" href="/assets/hampy-64.png" type="image/png" sizes="64x64" />
+    <link rel="apple-touch-icon" href="/assets/hampy-180.png" />
+    <link rel="stylesheet" href="/css/styles.css" />
+    <script type="module" src="/js/certificate-page.js"></script>
+  </head>
+  <body class="certificate-page">
+    <main class="certificate-page__main">
+      <p class="eyebrow">PASS HUNT · CERTIFICATE</p>
+      <h1 id="certificate-page-title">Preparing your certificate…</h1>
+      <p class="certificate-page__status" id="certificate-page-status" role="status" aria-live="polite">
+        Reading the certificate details.
+      </p>
+      <div class="certificate-page__frame" id="certificate-page-frame" hidden>
+        <canvas
+          id="certificate-page-canvas"
+          width="1600"
+          height="1131"
+          role="img"
+          aria-label="Pass Hunt completion certificate"
+        ></canvas>
+      </div>
+      <a
+        class="button button--primary"
+        id="certificate-page-download"
+        href="#"
+        download="Pass-Hunt-Certificate.png"
+        hidden
+      >
+        Download certificate
+      </a>
+      <p class="word-form__error" id="certificate-page-error" role="alert"></p>
+    </main>
+  </body>
+</html>

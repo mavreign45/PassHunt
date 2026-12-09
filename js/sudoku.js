@@ -317,7 +317,7 @@ export class SudokuGame {
         mistakes,
         answer: 'SUDOKU',
       });
-    }, 750);
+    }, 0);
   }
 
   firstEmptyCell() {

@@ -29,6 +29,14 @@ export function loadPlayer() {
       createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date().toISOString(),
       passPhrase,
       email: typeof parsed.email === 'string' ? parsed.email.slice(0, 120) : '',
+      fullName: typeof parsed.fullName === 'string' ? parsed.fullName.slice(0, 80) : '',
+      gmail: typeof parsed.gmail === 'string' ? parsed.gmail.slice(0, 120) : '',
+      gmailName:
+        typeof parsed.gmailName === 'string' ? parsed.gmailName.slice(0, 80) : '',
+      phone: typeof parsed.phone === 'string' ? parsed.phone.slice(0, 24) : '',
+      checkin:
+        parsed.checkin && typeof parsed.checkin === 'object' ? parsed.checkin : null,
+      checkinPhoto: Boolean(parsed.checkinPhoto),
       picture,
       source:
         parsed.source === 'google'
@@ -50,6 +58,13 @@ export function createPlayerFromAccount(account, passPhrase = null) {
     createdAt: new Date().toISOString(),
     passPhrase: words,
     email: String(account.email || '').slice(0, 120),
+    fullName: String(account.fullName || '').slice(0, 80),
+    gmail: String(account.gmail || '').slice(0, 120),
+    gmailName: String(account.gmailName || '').slice(0, 80),
+    phone: String(account.phone || '').slice(0, 24),
+    checkin:
+      account.checkin && typeof account.checkin === 'object' ? account.checkin : null,
+    checkinPhoto: Boolean(account.photo || account.checkinPhoto),
     picture: normalizePicture(account.picture),
     source: account.source === 'google' ? 'google' : 'manual',
   };
@@ -69,6 +84,30 @@ export function updatePlayerPicture(player, picture) {
   const next = {
     ...player,
     picture: normalizePicture(picture),
+  };
+  savePlayer(next);
+  return next;
+}
+
+export function updatePlayerCheckin(
+  player,
+  {
+    phone = '',
+    fullName = '',
+    gmail = '',
+    gmailName = '',
+    checkin = null,
+    checkinPhoto = false,
+  } = {},
+) {
+  const next = {
+    ...player,
+    phone: String(phone || '').slice(0, 24),
+    fullName: String(fullName || '').slice(0, 80),
+    gmail: String(gmail || '').slice(0, 120),
+    gmailName: String(gmailName || '').slice(0, 80),
+    checkin: checkin && typeof checkin === 'object' ? checkin : null,
+    checkinPhoto: Boolean(checkinPhoto || player.checkinPhoto),
   };
   savePlayer(next);
   return next;

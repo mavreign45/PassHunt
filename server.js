@@ -24,6 +24,15 @@ const COOKIE_SECURE_SETTING =
 const MAX_BODY = 512 * 1024;
 const MAX_PICTURE_LENGTH = 300 * 1024;
 const PASS_WORD_COUNT = 5;
+const PERSIST_DEBOUNCE_MS = Math.max(
+  50,
+  Math.min(5000, Number(process.env.PERSIST_DEBOUNCE_MS) || 200),
+);
+const PERSIST_RETRY_MS = 2000;
+const PLAYER_AUTH_CACHE_MS = Math.max(
+  60 * 1000,
+  Number(process.env.PLAYER_AUTH_CACHE_MS) || 5 * 60 * 1000,
+);
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -52,12 +61,12 @@ const SECURITY_HEADERS = Object.freeze({
   'Strict-Transport-Security': 'max-age=31536000',
   'Content-Security-Policy': [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline'",
+    "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob:",
     "font-src 'self'",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://cloudflareinsights.com https://static.cloudflareinsights.com",
     "frame-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
@@ -81,6 +90,12 @@ const PLAYER_ID_PATTERN = /^[A-Za-z0-9_-]{6,40}$/;
 const BOOTH_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,15}$/;
 const WORD_PATTERN = /^[A-Z]{5}$/;
 const CHALLENGE_WORD_PATTERN = /^[A-Z]{5,7}$/;
+const LOBBY_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+const LOBBY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const LOBBY_MAX_MEMBERS = 3;
+const LOBBY_TTL_MS = 24 * 60 * 60 * 1000;
+const LOBBY_CLOSED_TTL_MS = 30 * 60 * 1000;
+const LOBBY_CODE_WORDS = new Set(['wordle', 'zip']);
 
 const sessions = new Map();
 const loginFailures = new Map();
@@ -105,16 +120,69 @@ function pruneExpiredRecords(map) {
   }
 }
 
+function createLimiter(concurrency) {
+  let active = 0;
+  const queue = [];
+
+  const next = () => {
+    if (active >= concurrency || !queue.length) {
+      return;
+    }
+
+    active += 1;
+    const task = queue.shift();
+    Promise.resolve()
+      .then(task.fn)
+      .then(task.resolve, task.reject)
+      .finally(() => {
+        active -= 1;
+        next();
+      });
+  };
+
+  return (fn) =>
+    new Promise((resolve, reject) => {
+      queue.push({ fn, resolve, reject });
+      next();
+    });
+}
+
+const playerAuthLimiter = createLimiter(8);
+
 let database = null;
 let store = createStore();
 let hostPassword = '';
 let hostPasswordGenerated = false;
-let saveChain = Promise.resolve();
 let lastPersistError = '';
 let lastPersistAt = null;
+let persistDirty = false;
+let persistTimer = null;
+let persistInFlight = null;
+let persistRetryAt = 0;
+let persistFailures = 0;
 
 function now() {
   return new Date().toISOString();
+}
+
+function sleep(milliseconds) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, milliseconds);
+  });
+}
+
+function withTimeout(promise, milliseconds, message) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), milliseconds);
+    timer.unref?.();
+  });
+
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  });
 }
 
 function createStore() {
@@ -125,6 +193,8 @@ function createStore() {
     booths: {},
     attempts: [],
     nextAttempt: 1,
+    lobbies: {},
+    nextLobby: 1,
   };
 }
 
@@ -146,33 +216,110 @@ function normalizeStore(value) {
     Number.isInteger(value.nextAttempt) && value.nextAttempt > 0
       ? value.nextAttempt
       : next.attempts.length + 1;
+  next.lobbies = isRecord(value.lobbies) ? value.lobbies : {};
+  next.nextLobby =
+    Number.isInteger(value.nextLobby) && value.nextLobby > 0 ? value.nextLobby : 1;
   return next;
 }
 
+function schedulePersist(delay = PERSIST_DEBOUNCE_MS) {
+  if (persistTimer || persistInFlight) {
+    return;
+  }
+
+  const wait = Math.max(delay, persistRetryAt - Date.now());
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    void flushPersist();
+  }, Math.max(0, wait));
+  persistTimer.unref?.();
+}
+
+// Mutations are coalesced into one Supabase write. The in-memory store remains
+// authoritative, so player requests never wait for the database round trip.
 function persist() {
-  const snapshot = JSON.stringify(store, null, 2);
-  const operation = saveChain.then(() => database.saveState(snapshot));
+  persistDirty = true;
+  schedulePersist();
+}
 
-  // Keep later saves running even if this one fails.
-  saveChain = operation.catch(() => {});
+async function flushPersist() {
+  if (persistInFlight) {
+    return persistInFlight;
+  }
 
-  operation.then(
-    () => {
-      lastPersistError = '';
-      lastPersistAt = now();
-    },
-    (error) => {
+  if (!persistDirty) {
+    return;
+  }
+
+  persistInFlight = (async () => {
+    try {
+      while (persistDirty) {
+        persistDirty = false;
+        const snapshot = JSON.stringify(store);
+        const watchdog = setTimeout(() => {
+          console.warn('[store] Save is still in progress after 15s.');
+        }, 15_000);
+        watchdog.unref?.();
+
+        try {
+          await database.saveState(snapshot);
+        } finally {
+          clearTimeout(watchdog);
+        }
+
+        persistRetryAt = 0;
+        persistFailures = 0;
+        lastPersistError = '';
+        lastPersistAt = now();
+
+        if (persistDirty) {
+          await sleep(PERSIST_DEBOUNCE_MS);
+        }
+      }
+    } catch (error) {
+      persistDirty = true;
+      persistFailures = Math.min(5, persistFailures + 1);
+      persistRetryAt =
+        Date.now() + Math.min(30_000, PERSIST_RETRY_MS * 2 ** (persistFailures - 1));
       lastPersistError = error.message || 'Unknown database error.';
       console.error('[store] Could not save data:', lastPersistError);
-    },
-  );
+    } finally {
+      persistInFlight = null;
 
-  return operation;
+      if (persistDirty) {
+        schedulePersist();
+      }
+    }
+  })();
+
+  return persistInFlight;
+}
+
+async function persistNow() {
+  persistDirty = true;
+  schedulePersist(0);
+
+  for (let attempt = 0; attempt < 3 && persistDirty; attempt += 1) {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+
+    await flushPersist();
+
+    if (persistDirty) {
+      await sleep(250);
+    }
+  }
 }
 
 async function initData() {
   database = await createDatabase({ root: ROOT, env: process.env });
-  const raw = await database.loadState();
+  const raw = await withTimeout(
+    database.loadState(),
+    20_000,
+    'Loading the event state timed out.',
+  );
 
   if (raw) {
     try {
@@ -184,7 +331,7 @@ async function initData() {
     }
   } else {
     store = createStore();
-    await persist();
+    await persistNow();
   }
 
   hostPassword = String(process.env.HOST_PASSWORD || '').trim();
@@ -203,6 +350,10 @@ async function initData() {
 
   if (IS_PRODUCTION && hostPassword.length < 10) {
     throw new Error('HOST_PASSWORD must be at least 10 characters in production.');
+  }
+
+  if (IS_PRODUCTION && !String(process.env.HOST_COOKIE_SECRET || '').trim()) {
+    throw new Error('HOST_COOKIE_SECRET is required in production. Add it to .env.');
   }
 
   if (hostPassword === 'change-this-host-password') {
@@ -242,7 +393,13 @@ function normalizeChallengeWord(value, game = 'wordle') {
 
 function normalizeGame(value) {
   const game = String(value ?? '').toLowerCase();
-  return game === 'zip' || game === 'sudoku' ? game : 'wordle';
+  return game === 'zip' ||
+    game === 'sudoku' ||
+    game === 'clownfish' ||
+    game === 'lingo' ||
+    game === 'crossword'
+    ? game
+    : 'wordle';
 }
 
 function cleanTitle(value, fallback) {
@@ -282,6 +439,155 @@ function upsertPlayer(playerId, playerName) {
   }
 
   return player;
+}
+
+function cleanPhone(value) {
+  const phone = String(value ?? '')
+    .replace(/[^\d+()\-\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
+  return phone.replace(/\D/g, '').length >= 5 ? phone : '';
+}
+
+function cleanFullName(value) {
+  return String(value ?? '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function cleanGmail(value) {
+  const email = normalizeEmail(value);
+  return isValidEmail(email) ? email : '';
+}
+
+function cleanGmailName(value) {
+  return String(value ?? '')
+    .replace(/[<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80);
+}
+
+function normalizeCheckinLocation(value) {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const latitude = Number(value.latitude ?? value.lat);
+  const longitude = Number(value.longitude ?? value.lng ?? value.lon);
+  const accuracy = Number(value.accuracy);
+
+  if (
+    !Number.isFinite(latitude) ||
+    !Number.isFinite(longitude) ||
+    latitude < -90 ||
+    latitude > 90 ||
+    longitude < -180 ||
+    longitude > 180
+  ) {
+    return null;
+  }
+
+  return {
+    latitude: Number(latitude.toFixed(6)),
+    longitude: Number(longitude.toFixed(6)),
+    accuracy:
+      Number.isFinite(accuracy) && accuracy >= 0
+        ? Math.round(Math.min(accuracy, 100000))
+        : null,
+    source: 'browser',
+    at: now(),
+  };
+}
+
+function requestClientIp(request) {
+  const forwarded = String(request.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  const candidate =
+    request.headers['cf-connecting-ip'] ||
+    request.headers['x-real-ip'] ||
+    forwarded ||
+    request.socket?.remoteAddress ||
+    '';
+
+  return String(candidate)
+    .replace(/^::ffff:/, '')
+    .slice(0, 64);
+}
+
+function requestIpLocation(request) {
+  const read = (name) => String(request.headers[name] || '').trim();
+  const latitude = Number(read('cf-iplatitude'));
+  const longitude = Number(read('cf-iplongitude'));
+
+  return {
+    city: read('cf-ipcity') || read('x-vercel-ip-city') || null,
+    region: read('cf-region') || read('x-vercel-ip-country-region') || null,
+    country: read('cf-ipcountry') || read('x-vercel-ip-country') || null,
+    latitude: Number.isFinite(latitude) ? latitude : null,
+    longitude: Number.isFinite(longitude) ? longitude : null,
+    timezone: read('cf-timezone') || null,
+    asn: read('cf-asn') || null,
+    colo: read('cf-colo') || null,
+    source: read('cf-ipcity') ? 'cloudflare' : 'request',
+  };
+}
+
+function playerPresenceFromRequest(request) {
+  return {
+    ...requestIpLocation(request),
+    ip: requestClientIp(request),
+    userAgent: String(request.headers['user-agent'] || '').slice(0, 400),
+    at: now(),
+  };
+}
+
+function recordPlayerPresence(user, request) {
+  if (!user?.playerId) {
+    return null;
+  }
+
+  const player = upsertPlayer(user.playerId, user.name);
+
+  if (!player) {
+    return null;
+  }
+
+  const presence = playerPresenceFromRequest(request);
+  player.email = user.email || player.email || '';
+  player.provider = user.provider || player.provider || '';
+  player.gmail =
+    player.gmail || (player.provider === 'google' ? user.email || '' : '');
+  player.gmailName =
+    player.gmailName || (player.provider === 'google' ? user.name || '' : '');
+  player.passPhrase =
+    Array.isArray(user.passPhrase) && user.passPhrase.length === 5
+      ? user.passPhrase.slice(0, 5)
+      : player.passPhrase || null;
+  player.presence = presence;
+  player.lastLoginAt = presence.at;
+  player.loginCount = (Number.isInteger(player.loginCount) ? player.loginCount : 0) + 1;
+  persist();
+  return player;
+}
+
+function publicPlayerProfile(player) {
+  if (!player) {
+    return { phone: '', checkin: null };
+  }
+
+  return {
+    phone: player.phone || '',
+    fullName: player.fullName || '',
+    gmail: player.gmail || '',
+    gmailName: player.gmailName || '',
+    checkin: player.checkin || null,
+    photo: Boolean(player.checkinPhoto),
+  };
 }
 
 function registerBooth(boothValue, titleValue, gameValue = 'wordle', lettersValue = 5) {
@@ -326,6 +632,72 @@ function normalizeLetters(value) {
   return [5, 6, 7].includes(letters) ? letters : 5;
 }
 
+function defaultBoothCode(idValue, gameValue, lettersValue = 5) {
+  const id = normalizeBooth(idValue);
+
+  if (!id) {
+    return null;
+  }
+
+  const game = normalizeGame(gameValue);
+
+  if (game === 'zip') {
+    return `${id}-Z${normalizeLetters(lettersValue)}`;
+  }
+
+  if (game === 'sudoku') {
+    return `${id}-S`;
+  }
+
+  if (game === 'clownfish') {
+    return `${id}-C`;
+  }
+
+  if (game === 'lingo') {
+    return `${id}-L`;
+  }
+
+  return game === 'crossword' ? `${id}-X` : `${id}-W`;
+}
+
+function boothCodeFor(booth) {
+  if (!booth) {
+    return null;
+  }
+
+  const custom = String(booth.code ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, 32);
+
+  return custom || defaultBoothCode(booth.id, booth.game, booth.letters);
+}
+
+function findBoothByValue(value) {
+  const requested = String(value ?? '')
+    .trim()
+    .toUpperCase();
+
+  if (!requested) {
+    return null;
+  }
+
+  const boothId = normalizeBooth(requested);
+
+  if (boothId && store.booths[boothId]) {
+    return store.booths[boothId];
+  }
+
+  for (const booth of Object.values(store.booths)) {
+    if (boothCodeFor(booth) === requested) {
+      return booth;
+    }
+  }
+
+  return null;
+}
+
 function findLatestAttempt(playerId, booth) {
   for (let index = store.attempts.length - 1; index >= 0; index -= 1) {
     const attempt = store.attempts[index];
@@ -367,10 +739,15 @@ function startAttempt({ playerId, playerName, booth, word, game }) {
     return null;
   }
 
-  const answer = mode === 'sudoku' ? null : normalizeChallengeWord(word, mode);
+  const wordless =
+    mode === 'sudoku' ||
+    mode === 'clownfish' ||
+    mode === 'lingo' ||
+    mode === 'crossword';
+  const answer = wordless ? null : normalizeChallengeWord(word, mode);
   const size = mode === 'zip' ? normalizeLetters(boothRecord.letters) : 5;
 
-  if (mode !== 'sudoku' && !answer) {
+  if (!wordless && !answer) {
     return null;
   }
 
@@ -526,6 +903,683 @@ function abandonAttempt({ playerId, booth, attemptId }) {
   return attempt;
 }
 
+function normalizeLobbyCode(value) {
+  const code = String(value ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 6);
+
+  return LOBBY_CODE_PATTERN.test(code) ? code : null;
+}
+
+function normalizeLobbyPassPhrase(value) {
+  if (!Array.isArray(value) || value.length !== PASS_WORD_COUNT) {
+    return null;
+  }
+
+  const words = value.map((word) => String(word ?? '').trim().toLowerCase());
+
+  return words.every((word) => /^[a-z]{1,24}$/.test(word)) ? words : null;
+}
+
+function lobbyTurnPlayer(lobby) {
+  if (!lobby?.members?.length) {
+    return null;
+  }
+
+  return lobby.members[lobby.turnIndex % lobby.members.length] || null;
+}
+
+function findLobbyByCode(value) {
+  const code = normalizeLobbyCode(value);
+  return code ? store.lobbies[code] || null : null;
+}
+
+function sharesLobbyWith(viewerId, playerId) {
+  const lobby = findLobbyForPlayer(viewerId);
+  return Boolean(lobby?.members.some((member) => member.playerId === playerId));
+}
+
+function findLobbyForPlayer(playerId) {
+  return (
+    Object.values(store.lobbies)
+      .filter(
+        (lobby) =>
+          lobby.status !== 'closed' &&
+          Array.isArray(lobby.members) &&
+          lobby.members.some((member) => member.playerId === playerId),
+      )
+      .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)))[0] ||
+    null
+  );
+}
+
+function pruneLobbies() {
+  const timestamp = Date.now();
+
+  for (const [code, lobby] of Object.entries(store.lobbies)) {
+    if (!lobby || typeof lobby !== 'object') {
+      delete store.lobbies[code];
+      continue;
+    }
+
+    const lastUpdate = Date.parse(lobby.updatedAt || lobby.createdAt || '') || 0;
+    const age = timestamp - lastUpdate;
+    const expired =
+      (lobby.status === 'closed' && age > LOBBY_CLOSED_TTL_MS) ||
+      (lobby.status !== 'closed' && age > LOBBY_TTL_MS);
+
+    if (expired) {
+      delete store.lobbies[code];
+    }
+  }
+}
+
+function newLobbyCode() {
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    let code = '';
+
+    for (let index = 0; index < 6; index += 1) {
+      code += LOBBY_CODE_ALPHABET[crypto.randomInt(LOBBY_CODE_ALPHABET.length)];
+    }
+
+    if (!store.lobbies[code]) {
+      return code;
+    }
+  }
+
+  return null;
+}
+
+function touchLobby(lobby) {
+  lobby.updatedAt = now();
+  lobby.version = (Number.isInteger(lobby.version) ? lobby.version : 0) + 1;
+  return lobby;
+}
+
+function playerPictureUrl(playerId) {
+  return profileIdFromPlayerId(playerId) ? `/api/players/${playerId}/picture` : '';
+}
+
+function profileIdFromPlayerId(playerId) {
+  const match = /^P-([A-Za-z0-9_-]{1,36})$/.exec(String(playerId ?? ''));
+  return match ? match[1] : null;
+}
+
+function publicLobby(lobby, viewerId) {
+  const turnPlayer = lobbyTurnPlayer(lobby);
+  const leader = lobby.members.find((member) => member.playerId === lobby.leaderId) || null;
+
+  return {
+    code: lobby.code,
+    name: lobby.name,
+    status: lobby.status,
+    version: Number.isInteger(lobby.version) ? lobby.version : 0,
+    createdAt: lobby.createdAt,
+    updatedAt: lobby.updatedAt,
+    completedAt: lobby.completedAt || null,
+    leaderId: lobby.leaderId,
+    leaderName: leader?.name || 'Leader',
+    turnPlayerId: turnPlayer?.playerId || null,
+    turnPlayerName: turnPlayer?.name || null,
+    turnIndex: lobby.turnIndex,
+    wordsRequired: PASS_WORD_COUNT,
+    members: lobby.members.map((member) => ({
+      id: member.playerId,
+      name: member.name,
+      picture: playerPictureUrl(member.playerId),
+      joinedAt: member.joinedAt,
+      isLeader: member.playerId === lobby.leaderId,
+      isTurn: member.playerId === turnPlayer?.playerId,
+    })),
+    stage: lobby.stage
+      ? {
+          booth: lobby.stage.booth,
+          title: lobby.stage.title,
+          game: normalizeGame(lobby.stage.game),
+          letters: normalizeLetters(lobby.stage.letters),
+          selectedAt: lobby.stage.selectedAt,
+          startedAt: lobby.stage.startedAt || null,
+          attempts: Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0,
+        }
+      : null,
+    game: lobby.game
+      ? {
+          kind: normalizeGame(lobby.game.kind || lobby.stage?.game),
+          state: lobby.game.state,
+          status: lobby.game.status || 'playing',
+          version: Number.isInteger(lobby.game.version) ? lobby.game.version : 0,
+          startedAt: lobby.game.startedAt || null,
+          startedBy: lobby.game.startedBy || null,
+          lastMove: lobby.game.lastMove || null,
+        }
+      : null,
+    collected: lobby.collected.map((entry, index) => ({
+      slot: index + 1,
+      booth: entry.booth,
+      title: entry.title,
+      code: entry.code,
+      completedBy: entry.completedBy,
+      completedByName: entry.completedByName || 'Hunter',
+      completedAt: entry.completedAt,
+      tries: entry.tries ?? 1,
+      foundWord: entry.foundWord || null,
+    })),
+    viewer: {
+      id: viewerId,
+      isLeader: lobby.leaderId === viewerId,
+      isTurn: turnPlayer?.playerId === viewerId,
+      isMember: lobby.members.some((member) => member.playerId === viewerId),
+    },
+  };
+}
+
+function createLobby({ playerId, playerName, name, passPhrase, fallbackPassPhrase }) {
+  const player = upsertPlayer(playerId, playerName);
+
+  if (!player) {
+    return { error: 400, message: 'That player could not be identified.' };
+  }
+
+  const words =
+    normalizeLobbyPassPhrase(passPhrase) ||
+    normalizeLobbyPassPhrase(fallbackPassPhrase);
+
+  if (!words) {
+    return {
+      error: 400,
+      message: 'Save a five-word Pass sentence in your profile before starting a party.',
+    };
+  }
+
+  pruneLobbies();
+  const existing = findLobbyForPlayer(player.id);
+
+  if (existing) {
+    return { lobby: existing, existing: true };
+  }
+
+  const code = newLobbyCode();
+
+  if (!code) {
+    return { error: 503, message: 'Could not create a party code. Try again.' };
+  }
+
+  const timestamp = now();
+  const lobby = {
+    id: `L${store.nextLobby}`,
+    code,
+    name: cleanTitle(name, `${player.name}'s party`),
+    leaderId: player.id,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    version: 1,
+    status: 'active',
+    members: [
+      {
+        playerId: player.id,
+        name: player.name,
+        joinedAt: timestamp,
+      },
+    ],
+    turnIndex: 0,
+    stage: null,
+    game: null,
+    passPhrase: words,
+    collected: [],
+    completedAt: null,
+  };
+
+  store.nextLobby += 1;
+  store.lobbies[code] = lobby;
+  return { lobby };
+}
+
+function joinLobby({ code, playerId, playerName }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'No party matches that code.' };
+  }
+
+  if (lobby.status === 'closed') {
+    return { error: 410, message: 'That party has ended.' };
+  }
+
+  const player = upsertPlayer(playerId, playerName);
+
+  if (!player) {
+    return { error: 400, message: 'That player could not be identified.' };
+  }
+
+  if (lobby.members.some((member) => member.playerId === player.id)) {
+    return { lobby };
+  }
+
+  if (lobby.status === 'complete') {
+    return { error: 409, message: 'That party has already finished its pass.' };
+  }
+
+  if (lobby.members.length >= LOBBY_MAX_MEMBERS) {
+    return { error: 409, message: 'That party is full.' };
+  }
+
+  const other = findLobbyForPlayer(player.id);
+
+  if (other && other.code !== lobby.code) {
+    return {
+      error: 409,
+      message: 'Leave your current party before joining another one.',
+    };
+  }
+
+  lobby.members.push({
+    playerId: player.id,
+    name: player.name,
+    joinedAt: now(),
+  });
+  touchLobby(lobby);
+  return { lobby };
+}
+
+function selectLobbyStage({ code, playerId, booth }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.status === 'complete') {
+    return { error: 409, message: 'This party has already completed its pass.' };
+  }
+
+  if (lobby.status !== 'active') {
+    return { error: 410, message: 'That party has ended.' };
+  }
+
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  if (lobby.leaderId !== playerId && turnPlayer?.playerId !== playerId) {
+    return {
+      error: 403,
+      message: 'Only the party leader or the current turn player can choose the next booth.',
+    };
+  }
+
+  if (lobby.stage) {
+    return { error: 409, message: 'This party already has a booth in play.' };
+  }
+
+  if (lobby.collected.length >= PASS_WORD_COUNT) {
+    return { error: 409, message: 'This party has already collected all five Pass Words.' };
+  }
+
+  const boothRecord = findBoothByValue(booth);
+
+  if (!boothRecord) {
+    return { error: 404, message: 'That booth is not registered on this server.' };
+  }
+
+  if (lobby.collected.some((entry) => entry.booth === boothRecord.id)) {
+    return { error: 409, message: 'This party already cleared that booth.' };
+  }
+
+  const game = normalizeGame(boothRecord.game);
+  lobby.game = null;
+  lobby.stage = {
+    booth: boothRecord.id,
+    title: boothRecord.title || `Pass Hunt ${boothRecord.id}`,
+    game,
+    letters: game === 'zip' ? normalizeLetters(boothRecord.letters) : 5,
+    selectedAt: now(),
+    selectedBy: playerId,
+    startedAt: null,
+    startedBy: null,
+    word: null,
+    attempts: 0,
+  };
+  touchLobby(lobby);
+  return { lobby };
+}
+
+function startLobbyStage({ code, playerId, word, category, gameState }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.status !== 'active') {
+    return { error: 410, message: 'That party is not accepting plays.' };
+  }
+
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  if (!turnPlayer || turnPlayer.playerId !== playerId) {
+    return { error: 403, message: 'It is not your turn in this party.' };
+  }
+
+  if (!lobby.stage) {
+    return { error: 409, message: 'No booth is selected for this party.' };
+  }
+
+  if (lobby.game) {
+    return { error: 409, message: 'This party game is already running.' };
+  }
+
+  if (!isRecord(gameState)) {
+    return { error: 400, message: 'The shared game state is missing.' };
+  }
+
+  const game = normalizeGame(lobby.stage.game);
+  let answer = null;
+
+  if (LOBBY_CODE_WORDS.has(game)) {
+    answer = normalizeChallengeWord(word, game);
+
+    if (!answer) {
+      return { error: 400, message: 'That challenge word is not valid.' };
+    }
+
+    if (game === 'zip' && answer.length !== normalizeLetters(lobby.stage.letters)) {
+      return { error: 400, message: 'That ZIP challenge has the wrong word length.' };
+    }
+  }
+
+  const timestamp = now();
+  lobby.stage.word = answer;
+  lobby.stage.startedAt = lobby.stage.startedAt || timestamp;
+  lobby.stage.startedBy = playerId;
+  lobby.stage.attempts = (Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0) + 1;
+  lobby.stage.category =
+    String(category ?? '')
+      .replace(/[<>]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 40) || null;
+  lobby.game = {
+    kind: game,
+    state: gameState,
+    status: 'playing',
+    version: 1,
+    startedAt: timestamp,
+    startedBy: playerId,
+    lastMove: null,
+  };
+  touchLobby(lobby);
+  return { lobby };
+}
+
+function awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord }) {
+  const alreadyCleared = lobby.collected.some((entry) => entry.booth === lobby.stage.booth);
+  let earnedWord = null;
+
+  if (!alreadyCleared) {
+    earnedWord = lobby.passPhrase[lobby.collected.length] || null;
+
+    if (!earnedWord) {
+      return { error: 409, message: 'This party has no Pass Words left to earn.' };
+    }
+
+    const timestamp = now();
+    const reportedTries = Number.isInteger(tries)
+      ? Math.min(Math.max(tries, 1), 9999)
+      : 1;
+    const found =
+      String(foundWord ?? '')
+        .trim()
+        .toUpperCase()
+        .replace(/[^A-Z0-9 _-]/g, '')
+        .slice(0, 32) || null;
+
+    lobby.collected.push({
+      booth: lobby.stage.booth,
+      title: lobby.stage.title,
+      code: earnedWord,
+      completedBy: playerId,
+      completedByName: turnPlayer.name,
+      completedAt: timestamp,
+      tries: reportedTries,
+      foundWord: found,
+    });
+  }
+
+  const wasCurrentTurn = lobby.members.findIndex(
+    (member) => member.playerId === turnPlayer.playerId,
+  );
+  lobby.stage = null;
+  lobby.game = null;
+
+  if (lobby.collected.length >= PASS_WORD_COUNT) {
+    lobby.status = 'complete';
+    lobby.completedAt = now();
+  } else {
+    lobby.turnIndex =
+      ((wasCurrentTurn >= 0 ? wasCurrentTurn : lobby.turnIndex) + 1) % lobby.members.length;
+  }
+
+  touchLobby(lobby);
+  return { earnedWord, lobby };
+}
+
+function finishLobbyStage({ code, playerId, won, tries, foundWord }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.status !== 'active') {
+    return { error: 410, message: 'That party is not accepting plays.' };
+  }
+
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  if (!turnPlayer || turnPlayer.playerId !== playerId) {
+    return { error: 403, message: 'It is not your turn in this party.' };
+  }
+
+  if (!lobby.stage) {
+    return { error: 409, message: 'No booth is selected for this party.' };
+  }
+
+  if (!lobby.stage.startedAt) {
+    return { error: 409, message: 'Start the booth before reporting a result.' };
+  }
+
+  if (!won) {
+    return { lobby, earnedWord: null };
+  }
+
+  return awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord });
+}
+
+function moveLobbyGame({ code, playerId, version, state, status, tries, foundWord }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.status !== 'active') {
+    return { error: 410, message: 'That party is not accepting plays.' };
+  }
+
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  if (!turnPlayer || turnPlayer.playerId !== playerId) {
+    return { error: 403, message: 'It is not your turn in this party.' };
+  }
+
+  if (!lobby.stage || !lobby.game) {
+    return { error: 409, message: 'No shared party game is running.' };
+  }
+
+  if (!isRecord(state)) {
+    return { error: 400, message: 'The shared game state is not valid.' };
+  }
+
+  if (Number(version) !== Number(lobby.game.version)) {
+    return { error: 409, message: 'The party game moved on. Refreshing your board.' };
+  }
+
+  const nextStatus =
+    status === 'won' || status === 'lost' ? status : 'playing';
+
+  if (nextStatus === 'won') {
+    const nextWord = lobby.passPhrase[lobby.collected.length];
+    const alreadyCleared = lobby.collected.some((entry) => entry.booth === lobby.stage.booth);
+
+    if (!alreadyCleared && !nextWord) {
+      return { error: 409, message: 'This party has no Pass Words left to earn.' };
+    }
+  }
+
+  lobby.game.state = state;
+  lobby.game.status = nextStatus;
+  lobby.game.version =
+    (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
+  lobby.game.lastMove = {
+    playerId,
+    name: turnPlayer.name,
+    at: now(),
+  };
+
+  if (nextStatus === 'won') {
+    return awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord });
+  }
+
+  const currentIndex = lobby.members.findIndex(
+    (member) => member.playerId === turnPlayer.playerId,
+  );
+
+  if (nextStatus === 'lost') {
+    lobby.game = null;
+    lobby.stage.startedAt = null;
+    lobby.stage.startedBy = null;
+    lobby.stage.word = null;
+    lobby.stage.category = null;
+  }
+
+  lobby.turnIndex =
+    ((currentIndex >= 0 ? currentIndex : lobby.turnIndex) + 1) % lobby.members.length;
+  touchLobby(lobby);
+  return { lobby, status: nextStatus, earnedWord: null };
+}
+
+function passLobbyTurn({ code, playerId }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.status !== 'active') {
+    return { error: 410, message: 'That party is not accepting plays.' };
+  }
+
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  if (lobby.leaderId !== playerId && turnPlayer?.playerId !== playerId) {
+    return {
+      error: 403,
+      message: 'Only the party leader or the current turn player can pass the turn.',
+    };
+  }
+
+  if (!lobby.stage) {
+    return { error: 409, message: 'There is no booth in play to pass.' };
+  }
+
+  const hadGame = Boolean(lobby.game);
+  lobby.game = null;
+
+  if (hadGame) {
+    lobby.stage.startedAt = null;
+    lobby.stage.startedBy = null;
+    lobby.stage.word = null;
+    lobby.stage.category = null;
+  } else {
+    lobby.stage = null;
+  }
+
+  if (lobby.members.length) {
+    lobby.turnIndex = (lobby.turnIndex + 1) % lobby.members.length;
+  }
+
+  touchLobby(lobby);
+  return { lobby };
+}
+
+function leaveLobby({ code, playerId }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  const memberIndex = lobby.members.findIndex((member) => member.playerId === playerId);
+
+  if (memberIndex < 0) {
+    return { error: 403, message: 'You are not a member of that party.' };
+  }
+
+  const currentTurn = lobbyTurnPlayer(lobby);
+  const wasTurnPlayer = currentTurn?.playerId === playerId;
+  lobby.members.splice(memberIndex, 1);
+  lobby.game = null;
+
+  if (!lobby.members.length) {
+    lobby.status = 'closed';
+    lobby.closedAt = now();
+    lobby.stage = null;
+    touchLobby(lobby);
+    return { lobby, closed: true };
+  }
+
+  if (lobby.leaderId === playerId) {
+    lobby.leaderId = lobby.members[0].playerId;
+  }
+
+  if (wasTurnPlayer) {
+    lobby.stage = null;
+    lobby.turnIndex = memberIndex % lobby.members.length;
+  } else if (currentTurn) {
+    const nextIndex = lobby.members.findIndex(
+      (member) => member.playerId === currentTurn.playerId,
+    );
+    lobby.turnIndex = nextIndex >= 0 ? nextIndex : lobby.turnIndex % lobby.members.length;
+  }
+
+  touchLobby(lobby);
+  return { lobby };
+}
+
+function closeLobby({ code, playerId }) {
+  const lobby = findLobbyByCode(code);
+
+  if (!lobby) {
+    return { error: 404, message: 'That party could not be found.' };
+  }
+
+  if (lobby.leaderId !== playerId) {
+    return { error: 403, message: 'Only the party leader can close the party.' };
+  }
+
+  lobby.status = 'closed';
+  lobby.closedAt = now();
+  lobby.stage = null;
+  lobby.game = null;
+  touchLobby(lobby);
+  return { lobby, closed: true };
+}
+
+function currentLobbyForPlayer(playerId) {
+  pruneLobbies();
+  return findLobbyForPlayer(playerId);
+}
+
 function attemptDuration(attempt) {
   if (!attempt?.startedAt) {
     return 0;
@@ -565,7 +1619,9 @@ function betterWin(candidate, current) {
 }
 
 function answerEntries(attempt) {
-  if (normalizeGame(attempt.game) === 'sudoku') {
+  const game = normalizeGame(attempt.game);
+
+  if (game === 'sudoku') {
     if (attempt.status !== 'won') {
       return [];
     }
@@ -581,7 +1637,7 @@ function answerEntries(attempt) {
     ];
   }
 
-  if (normalizeGame(attempt.game) === 'zip') {
+  if (game === 'zip') {
     if (attempt.status !== 'won' || !attempt.solvedWord) {
       return [];
     }
@@ -596,12 +1652,100 @@ function answerEntries(attempt) {
     ];
   }
 
+  if (game === 'clownfish') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'CLOWNFISH',
+        result: Array.from({ length: 9 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        clownfish: true,
+      },
+    ];
+  }
+
+  if (game === 'lingo') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'LINGO',
+        result: Array.from({ length: 5 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        lingo: true,
+      },
+    ];
+  }
+
+  if (game === 'crossword') {
+    if (attempt.status !== 'won') {
+      return [];
+    }
+
+    return [
+      {
+        word: 'CROSSWORD',
+        result: Array.from({ length: 9 }, () => 'correct'),
+        at: attempt.endedAt || attempt.startedAt,
+        won: true,
+        crossword: true,
+      },
+    ];
+  }
+
   return (attempt.guesses ?? []).map((guess) => ({
     word: guess.word,
     result: guess.result,
     at: guess.at,
     won: guess.word === attempt.word,
   }));
+}
+
+function calculatePlayerRisk(attempts) {
+  const nowMs = Date.now();
+  const recentStarts = attempts.filter((attempt) => {
+    const at = Date.parse(attempt.startedAt || attempt.endedAt || '');
+    return Number.isFinite(at) && nowMs - at < 60 * 1000;
+  }).length;
+  let recentGuesses = 0;
+
+  for (const attempt of attempts) {
+    for (const guess of attempt.guesses || []) {
+      const at = Date.parse(guess.at || '');
+      if (Number.isFinite(at) && nowMs - at < 60 * 1000) {
+        recentGuesses += 1;
+      }
+    }
+  }
+
+  const fastWins = attempts.filter(
+    (attempt) => attempt.status === 'won' && attemptDuration(attempt) < 2000,
+  ).length;
+  const flags = [];
+
+  if (recentStarts >= 8) flags.push('rapid stage starts');
+  if (recentGuesses >= 60) flags.push('rapid guesses');
+  if (fastWins >= 3) flags.push('instant clears');
+  if (attempts.length >= 80) flags.push('high volume');
+
+  const score = Math.min(
+    10,
+    Math.round(
+      Math.min(recentStarts, 12) * 0.5 +
+        Math.min(recentGuesses, 100) * 0.04 +
+        Math.min(fastWins, 5) * 0.8 +
+        (attempts.length >= 80 ? 2 : 0),
+    ),
+  );
+
+  return { score, flags, recentStarts, recentGuesses, fastWins };
 }
 
 function buildDashboard() {
@@ -621,6 +1765,24 @@ function buildDashboard() {
       attemptsByBooth.set(attempt.booth, []);
     }
     attemptsByBooth.get(attempt.booth).push(attempt);
+  }
+
+  const partyMemberships = new Map();
+
+  for (const lobby of Object.values(store.lobbies)) {
+    for (const member of lobby.members ?? []) {
+      if (!partyMemberships.has(member.playerId)) {
+        partyMemberships.set(member.playerId, []);
+      }
+
+      partyMemberships.get(member.playerId).push({
+        code: lobby.code,
+        name: lobby.name,
+        status: lobby.status,
+        collected: lobby.collected?.length ?? 0,
+        completedAt: lobby.completedAt || null,
+      });
+    }
   }
 
   const playerRows = players.map((player) => {
@@ -671,12 +1833,43 @@ function buildDashboard() {
       (latest, attempt) => (attempt.endedAt && attempt.endedAt > latest ? attempt.endedAt : latest),
       '',
     );
+    const lastWinAt = [...wins.values()].reduce(
+      (latest, attempt) => (attempt.endedAt && attempt.endedAt > latest ? attempt.endedAt : latest),
+      '',
+    );
+    const memberships = partyMemberships.get(player.id) ?? [];
+    const passPhrase =
+      Array.isArray(player.passPhrase) && player.passPhrase.length === 5
+        ? player.passPhrase.slice(0, 5)
+        : null;
 
     return {
       id: player.id,
       name: player.name,
+      email: player.email || '',
+      fullName: player.fullName || '',
+      gmail: player.gmail || '',
+      gmailName: player.gmailName || '',
+      phone: player.phone || '',
+      provider: player.provider || '',
       createdAt: player.createdAt,
       lastSeen: [player.lastSeen, lastAttemptAt].filter(Boolean).sort().at(-1) || player.lastSeen,
+      lastLoginAt: player.lastLoginAt || null,
+      loginCount: Number.isInteger(player.loginCount) ? player.loginCount : 0,
+      presence: player.presence || null,
+      checkin: player.checkin || null,
+      checkinAt: player.checkinAt || null,
+      hasPhoto: Boolean(player.checkinPhoto),
+      checkinPhotoAt: player.checkinPhotoAt || null,
+      modes: {
+        solo: attempts.length > 0,
+        party: memberships.length > 0,
+      },
+      risk: calculatePlayerRisk(attempts),
+      blocked: Boolean(player.blockedAt),
+      blockedReason: player.blockedReason || '',
+      blockedAt: player.blockedAt || null,
+      partyMemberships: memberships,
       attempts: attempts.length,
       seals,
       totalTries,
@@ -689,6 +1882,16 @@ function buildDashboard() {
       hasPass,
       checkpointResults,
       codes,
+      soloCertificate:
+        hasPass && (passPhrase || Object.keys(codes).length >= PASS_WORD_COUNT)
+          ? {
+              words: passPhrase || Object.values(codes).slice(0, PASS_WORD_COUNT),
+              completedAt: lastWinAt || player.lastSeen || player.createdAt,
+              stages: Object.entries(codes)
+                .slice(0, PASS_WORD_COUNT)
+                .map(([booth, code]) => ({ id: booth, code })),
+            }
+          : null,
     };
   });
 
@@ -760,6 +1963,9 @@ function buildDashboard() {
           at: answer.at,
           won: answer.won,
           sudoku: Boolean(answer.sudoku),
+          clownfish: Boolean(answer.clownfish),
+          lingo: Boolean(answer.lingo),
+          crossword: Boolean(answer.crossword),
           attemptStatus: attempt.status,
         });
       }
@@ -795,6 +2001,9 @@ function buildDashboard() {
         at: answer.at,
         won: answer.won,
         sudoku: Boolean(answer.sudoku),
+        clownfish: Boolean(answer.clownfish),
+        lingo: Boolean(answer.lingo),
+        crossword: Boolean(answer.crossword),
         attemptStatus: attempt.status,
         game: normalizeGame(attempt.game),
       });
@@ -804,6 +2013,56 @@ function buildDashboard() {
   activity.sort((left, right) => String(right.at).localeCompare(String(left.at)));
 
   const clearCount = playerRows.reduce((total, player) => total + player.seals, 0);
+  const partyCompletions = Object.values(store.lobbies)
+    .filter(
+      (lobby) =>
+        lobby.completedAt &&
+        Array.isArray(lobby.collected) &&
+        lobby.collected.length >= PASS_WORD_COUNT,
+    )
+    .map((lobby) => ({
+      code: lobby.code,
+      name: lobby.name,
+      status: lobby.status,
+      completedAt: lobby.completedAt,
+      leaderName:
+        lobby.members.find((member) => member.playerId === lobby.leaderId)?.name || 'Leader',
+      words: lobby.collected.map((entry) => entry.code),
+      collected: lobby.collected.map((entry) => ({
+        booth: entry.booth,
+        title: entry.title,
+        code: entry.code,
+        completedByName: entry.completedByName || 'Hunter',
+        completedAt: entry.completedAt,
+      })),
+      members: lobby.members.map((member) => ({
+        id: member.playerId,
+        name: member.name,
+      })),
+    }))
+    .sort((left, right) => String(right.completedAt).localeCompare(String(left.completedAt)));
+
+  const lobbies = Object.values(store.lobbies)
+    .filter((lobby) => lobby.status === 'active')
+    .map((lobby) => ({
+      code: lobby.code,
+      name: lobby.name,
+      leaderName:
+        lobby.members.find((member) => member.playerId === lobby.leaderId)?.name || 'Leader',
+      turnPlayerName: lobbyTurnPlayer(lobby)?.name || null,
+      members: lobby.members.length,
+      collected: lobby.collected.length,
+      wordsRequired: PASS_WORD_COUNT,
+      stage: lobby.stage
+        ? {
+            booth: lobby.stage.booth,
+            title: lobby.stage.title,
+            game: normalizeGame(lobby.stage.game),
+          }
+        : null,
+      updatedAt: lobby.updatedAt,
+    }))
+    .sort((left, right) => String(right.updatedAt).localeCompare(String(left.updatedAt)));
 
   return {
     generatedAt: now(),
@@ -812,16 +2071,24 @@ function buildDashboard() {
     storageHealthy: !lastPersistError,
     lastSaveError: lastPersistError || null,
     lastSavedAt: lastPersistAt,
+    pendingSave: persistDirty,
+    saveInFlight: Boolean(persistInFlight),
     totals: {
       players: players.length,
       activePlayers: leaderboard.length,
+      soloPlayers: playerRows.filter((player) => player.modes.solo).length,
+      partyPlayers: playerRows.filter((player) => player.modes.party).length,
       checkpoints: totalCheckpoints,
       clears: clearCount,
       fullPasses: playerRows.filter((player) => player.hasPass).length,
+      partyCompletions: partyCompletions.length,
       answers: activity.length,
+      lobbies: lobbies.length,
     },
     totalCheckpoints,
     passWordsRequired: PASS_WORD_COUNT,
+    lobbies,
+    partyCompletions,
     leaderboard,
     players: playerRows,
     checkpoints: checkpointRows,
@@ -988,7 +2255,6 @@ function playerSessionToken(request) {
 }
 
 const playerAuthCache = new Map();
-const PLAYER_AUTH_CACHE_MS = 60 * 1000;
 
 function bearerToken(request) {
   const header = String(request.headers.authorization || '').trim();
@@ -1087,17 +2353,37 @@ async function getPlayerUser(request) {
     return cached.user;
   }
 
-  const { data, error } = await database.client.auth.getUser(token);
+  let user;
 
-  if (error || !data?.user) {
+  try {
+    user = await withTimeout(
+      playerAuthLimiter(async () => {
+        const { data, error } = await database.client.auth.getUser(token);
+
+        if (error || !data?.user) {
+          return null;
+        }
+
+        return ensureProfile(data.user);
+      }),
+      10_000,
+      'The sign-in service timed out.',
+    );
+  } catch (error) {
+    console.error('[auth] Sign-in service check failed:', error.message);
+    const unavailable = new Error('Sign-in is temporarily unavailable. Try again shortly.');
+    unavailable.statusCode = 503;
+    throw unavailable;
+  }
+
+  if (!user) {
     playerAuthCache.delete(cacheKey);
     return null;
   }
 
-  const user = await ensureProfile(data.user);
   playerAuthCache.set(cacheKey, {
     user,
-    expiresAt: Date.now() + PLAYER_AUTH_CACHE_MS,
+    expiresAt: Date.now() + PLAYER_AUTH_CACHE_MS * (0.9 + Math.random() * 0.2),
   });
   return user;
 }
@@ -1107,6 +2393,15 @@ async function requirePlayer(request, response) {
 
   if (!user) {
     sendJson(response, 401, { error: 'Please sign in first.' });
+    return null;
+  }
+
+  const player = store.players[user.playerId];
+
+  if (player?.blockedAt) {
+    sendJson(response, 403, {
+      error: 'This account has been suspended by the host. Contact event staff.',
+    });
     return null;
   }
 
@@ -1285,7 +2580,7 @@ function getSupabasePublicConfig() {
 let cachedBuild = { at: 0, id: '' };
 
 async function getBuildId() {
-  if (Date.now() - cachedBuild.at < 1000) {
+  if (Date.now() - cachedBuild.at < 5000) {
     return cachedBuild.id;
   }
 
@@ -1388,11 +2683,291 @@ async function handleAuthMe(request, response) {
     return;
   }
 
+  const existing = store.players[user.playerId];
+
+  if (existing?.blockedAt) {
+    sendJson(response, 200, {
+      authenticated: false,
+      blocked: true,
+      error: 'This account has been suspended by the host. Contact event staff.',
+    });
+    return;
+  }
+
+  const player = recordPlayerPresence(user, request);
+
   sendJson(response, 200, {
     authenticated: true,
     user: publicUser(user),
+    profile: publicPlayerProfile(player),
     progress: playerProgress(user.playerId),
   });
+}
+
+async function handleProfileCheckin(request, response) {
+  const user = await requirePlayer(request, response);
+
+  if (!user) {
+    return;
+  }
+
+  const body = await readBody(request);
+  const player = upsertPlayer(user.playerId, user.name);
+
+  if (!player) {
+    sendJson(response, 400, { error: 'That player could not be identified.' });
+    return;
+  }
+
+  const phone = cleanPhone(body.phone);
+  const fullName = cleanFullName(body.fullName);
+  const gmail = cleanGmail(body.gmail);
+  const gmailName = cleanGmailName(body.gmailName);
+
+  if (String(body.phone || '').trim() && !phone) {
+    sendJson(response, 400, { error: 'Enter a valid phone number.' });
+    return;
+  }
+
+  if (String(body.gmail || '').trim() && !gmail) {
+    sendJson(response, 400, { error: 'Enter a valid Gmail address.' });
+    return;
+  }
+
+  const location = normalizeCheckinLocation(body.location);
+  const photo = String(body.photo || '');
+
+  if (photo && !isProfilePicture(photo)) {
+    sendJson(response, 400, { error: 'The check-in photo is not valid.' });
+    return;
+  }
+
+  if (phone) {
+    player.phone = phone;
+  }
+
+  if (fullName) {
+    player.fullName = fullName;
+  }
+
+  if (gmail) {
+    player.gmail = gmail;
+  }
+
+  if (gmailName) {
+    player.gmailName = gmailName;
+  }
+
+  if (location) {
+    player.checkin = location;
+  }
+
+  if (photo) {
+    player.checkinPhoto = photo;
+    player.checkinPhotoAt = now();
+  }
+
+  player.checkinAt = now();
+  persist();
+  sendJson(response, 200, {
+    ok: true,
+    profile: publicPlayerProfile(player),
+  });
+}
+
+function sendDataPhoto(response, dataUrl) {
+  const match = /^data:image\/(png|jpeg|webp);base64,([a-z0-9+/=]+)$/i.exec(
+    String(dataUrl || ''),
+  );
+
+  if (!match) {
+    sendJson(response, 404, { error: 'No check-in photo found.' });
+    return;
+  }
+
+  const body = Buffer.from(match[2], 'base64');
+  response.writeHead(200, {
+    'Content-Type': `image/${match[1].toLowerCase()}`,
+    'Content-Length': body.length,
+    'Cache-Control': 'private, max-age=60',
+  });
+  response.end(body);
+}
+
+function certificateSecret() {
+  return String(process.env.HOST_COOKIE_SECRET || hostPassword || 'pass-hunt');
+}
+
+function normalizeCertificatePayload(value) {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const mode = value.mode === 'party' ? 'party' : 'solo';
+  const name = cleanFullName(value.name);
+  const words = Array.isArray(value.words)
+    ? value.words
+        .map((word) => String(word || '').trim().toLowerCase())
+        .filter((word) => /^[a-z]{1,24}$/.test(word))
+        .slice(0, 5)
+    : [];
+  const date = new Date(value.date);
+
+  if (!name || words.length !== 5 || Number.isNaN(date.getTime())) {
+    return null;
+  }
+
+  return {
+    v: 1,
+    mode,
+    name,
+    date: date.toISOString(),
+    serial: String(value.serial || '').replace(/[^A-Za-z0-9-]/g, '').slice(0, 32),
+    words,
+    partyName: cleanFullName(value.partyName),
+    partyCode: String(value.partyCode || '')
+      .replace(/[^A-Za-z0-9]/g, '')
+      .slice(0, 12),
+  };
+}
+
+function certificateToken(value) {
+  const encoded = Buffer.from(JSON.stringify(value), 'utf8').toString('base64url');
+  const signature = crypto
+    .createHmac('sha256', certificateSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${signature}`;
+}
+
+function verifyCertificateToken(token) {
+  const [encoded, signature] = String(token || '').split('.');
+
+  if (!encoded || !signature) {
+    return null;
+  }
+
+  const expected = crypto
+    .createHmac('sha256', certificateSecret())
+    .update(encoded)
+    .digest('base64url');
+
+  if (
+    expected.length !== signature.length ||
+    !crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature))
+  ) {
+    return null;
+  }
+
+  try {
+    return normalizeCertificatePayload(
+      JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')),
+    );
+  } catch {
+    return null;
+  }
+}
+
+async function handleHostCertificateSign(request, response) {
+  if (!isHostAuthenticated(request)) {
+    sendJson(response, 401, { error: 'Host login required.' });
+    return;
+  }
+
+  const body = await readBody(request);
+  const certificate = normalizeCertificatePayload(body);
+
+  if (!certificate) {
+    sendJson(response, 400, { error: 'The certificate details are not valid.' });
+    return;
+  }
+
+  sendJson(response, 200, { token: certificateToken(certificate) });
+}
+
+function handleCertificateVerify(request, response, token) {
+  const certificate = verifyCertificateToken(token);
+
+  if (!certificate) {
+    sendJson(response, 403, { error: 'That certificate link is not valid.' });
+    return;
+  }
+
+  sendJson(response, 200, { certificate });
+}
+
+async function handleHostPlayerAccess(request, response, playerId) {
+  if (!isHostAuthenticated(request)) {
+    sendJson(response, 401, { error: 'Host login required.' });
+    return;
+  }
+
+  const player = store.players[String(playerId || '').trim()];
+
+  if (!player) {
+    sendJson(response, 404, { error: 'That player could not be found.' });
+    return;
+  }
+
+  const body = await readBody(request);
+  const blocked = Boolean(body.blocked);
+
+  if (blocked) {
+    player.blockedAt = now();
+    player.blockedReason =
+      String(body.reason || 'Suspended by event staff.')
+        .replace(/[<>]/g, '')
+        .trim()
+        .slice(0, 160) || 'Suspended by event staff.';
+  } else {
+    delete player.blockedAt;
+    delete player.blockedReason;
+  }
+
+  persist();
+  sendJson(response, 200, {
+    ok: true,
+    player: {
+      id: player.id,
+      blocked: Boolean(player.blockedAt),
+      blockedReason: player.blockedReason || '',
+    },
+  });
+}
+
+async function handleHostPlayerPhoto(request, response, playerId) {
+  if (!isHostAuthenticated(request)) {
+    sendJson(response, 401, { error: 'Host login required.' });
+    return;
+  }
+
+  const player = store.players[String(playerId || '').trim()];
+  sendDataPhoto(response, player?.checkinPhoto || '');
+}
+
+async function handlePlayerPicture(request, response, playerId) {
+  const user = await requirePlayer(request, response);
+
+  if (!user) {
+    return;
+  }
+
+  if (user.playerId !== playerId && !sharesLobbyWith(user.playerId, playerId)) {
+    sendJson(response, 404, { error: 'No profile picture found.' });
+    return;
+  }
+
+  const profileId = profileIdFromPlayerId(playerId);
+  const profile = profileId ? await database.getProfile(profileId) : null;
+  const picture = String(profile?.picture ?? '');
+
+  if (/^https:\/\//i.test(picture)) {
+    response.writeHead(302, { Location: picture, 'Cache-Control': 'private, max-age=300' });
+    response.end();
+    return;
+  }
+
+  sendDataPhoto(response, picture);
 }
 
 async function handleProfilePhoto(request, response) {
@@ -1445,14 +3020,60 @@ async function handleProfilePassPhrase(request, response) {
   sendJson(response, 200, { ok: true, passPhrase: words });
 }
 
+function sendLobbyResult(response, result, user) {
+  if (result.error) {
+    sendJson(response, result.error, {
+      error: result.message || 'The party request could not be completed.',
+    });
+    return;
+  }
+
+  sendJson(response, 200, {
+    ok: true,
+    lobby: publicLobby(result.lobby, user.playerId),
+    earnedWord: result.earnedWord || null,
+    status: result.status || null,
+    closed: Boolean(result.closed),
+    existing: Boolean(result.existing),
+  });
+}
+
 async function handleApi(request, response, pathname) {
   if (request.method === 'POST' && !requestOriginAllowed(request)) {
     sendJson(response, 403, { error: 'Request origin is not allowed.' });
     return;
   }
 
+  if (request.method === 'GET' && pathname === '/api/booths/resolve') {
+    const requestUrl = new URL(request.url || '/', 'http://localhost');
+    const booth = findBoothByValue(requestUrl.searchParams.get('code'));
+
+    if (!booth) {
+      sendJson(response, 404, { error: 'No booth matches that code.' });
+      return;
+    }
+
+    sendJson(response, 200, {
+      booth: {
+        id: booth.id,
+        title: booth.title,
+        game: normalizeGame(booth.game),
+        letters: normalizeLetters(booth.letters),
+        word: booth.word || null,
+      },
+    });
+    return;
+  }
+
   if (request.method === 'GET' && pathname === '/api/auth/me') {
     await handleAuthMe(request, response);
+    return;
+  }
+
+  const playerPictureMatch = /^\/api\/players\/(P-[A-Za-z0-9_-]{1,40})\/picture$/.exec(pathname);
+
+  if (request.method === 'GET' && playerPictureMatch) {
+    await handlePlayerPicture(request, response, playerPictureMatch[1]);
     return;
   }
 
@@ -1463,6 +3084,11 @@ async function handleApi(request, response, pathname) {
 
   if (request.method === 'POST' && pathname === '/api/profile/passphrase') {
     await handleProfilePassPhrase(request, response);
+    return;
+  }
+
+  if (request.method === 'POST' && pathname === '/api/profile/checkin') {
+    await handleProfileCheckin(request, response);
     return;
   }
 
@@ -1573,6 +3199,169 @@ async function handleApi(request, response, pathname) {
     return;
   }
 
+  if (request.method === 'GET' && pathname === '/api/lobbies/current') {
+    const user = await requirePlayer(request, response);
+
+    if (!user) {
+      return;
+    }
+
+    const lobby = currentLobbyForPlayer(user.playerId);
+    sendJson(response, 200, {
+      ok: true,
+      lobby: lobby ? publicLobby(lobby, user.playerId) : null,
+    });
+    return;
+  }
+
+  if (request.method === 'POST' && pathname === '/api/lobbies') {
+    const user = await requirePlayer(request, response);
+
+    if (!user) {
+      return;
+    }
+
+    const body = await readBody(request);
+    const result = createLobby({
+      playerId: user.playerId,
+      playerName: user.name,
+      name: body.name,
+      passPhrase: body.passPhrase,
+      fallbackPassPhrase: user.passPhrase,
+    });
+
+    if (result.error) {
+      sendLobbyResult(response, result, user);
+      return;
+    }
+
+    await persist();
+    sendLobbyResult(response, result, user);
+    return;
+  }
+
+  if (request.method === 'POST' && pathname === '/api/lobbies/join') {
+    const user = await requirePlayer(request, response);
+
+    if (!user) {
+      return;
+    }
+
+    const body = await readBody(request);
+    const result = joinLobby({
+      code: body.code,
+      playerId: user.playerId,
+      playerName: user.name,
+    });
+
+    if (result.error) {
+      sendLobbyResult(response, result, user);
+      return;
+    }
+
+    await persist();
+    sendLobbyResult(response, result, user);
+    return;
+  }
+
+  const lobbyRoute =
+    /^\/api\/lobbies\/([A-Za-z0-9]{4,12})(?:\/(select|start|finish|move|pass|leave|close))?$/.exec(
+      pathname,
+    );
+
+  if (lobbyRoute) {
+    const user = await requirePlayer(request, response);
+
+    if (!user) {
+      return;
+    }
+
+    const code = lobbyRoute[1];
+    const action = lobbyRoute[2] || '';
+
+    if (request.method === 'GET' && !action) {
+      const lobby = findLobbyByCode(code);
+
+      if (!lobby) {
+        sendJson(response, 404, { error: 'That party could not be found.' });
+        return;
+      }
+
+      if (!lobby.members.some((member) => member.playerId === user.playerId)) {
+        sendJson(response, 403, { error: 'You are not a member of that party.' });
+        return;
+      }
+
+      const requestUrl = new URL(request.url || '/', 'http://localhost');
+      const since = requestUrl.searchParams.get('since');
+
+      if (since !== null && Number(since) === Number(lobby.version)) {
+        sendEmpty(response, 204);
+        return;
+      }
+
+      sendJson(response, 200, { ok: true, lobby: publicLobby(lobby, user.playerId) });
+      return;
+    }
+
+    if (request.method === 'POST' && action) {
+      const body = await readBody(request);
+      let result;
+
+      if (action === 'select') {
+        result = selectLobbyStage({
+          code,
+          playerId: user.playerId,
+          booth: body.booth,
+        });
+      } else if (action === 'start') {
+        result = startLobbyStage({
+          code,
+          playerId: user.playerId,
+          word: body.word,
+          category: body.category,
+          gameState: body.gameState,
+        });
+      } else if (action === 'move') {
+        result = moveLobbyGame({
+          code,
+          playerId: user.playerId,
+          version: body.version,
+          state: body.state,
+          status: body.status,
+          tries: body.tries,
+          foundWord: body.foundWord,
+        });
+      } else if (action === 'finish') {
+        result = finishLobbyStage({
+          code,
+          playerId: user.playerId,
+          won: body.won,
+          tries: body.tries,
+          foundWord: body.foundWord,
+        });
+      } else if (action === 'pass') {
+        result = passLobbyTurn({ code, playerId: user.playerId });
+      } else if (action === 'leave') {
+        result = leaveLobby({ code, playerId: user.playerId });
+      } else if (action === 'close') {
+        result = closeLobby({ code, playerId: user.playerId });
+      } else {
+        sendJson(response, 404, { error: 'Party route not found.' });
+        return;
+      }
+
+      if (result.error) {
+        sendLobbyResult(response, result, user);
+        return;
+      }
+
+      await persist();
+      sendLobbyResult(response, result, user);
+      return;
+    }
+  }
+
   if (request.method === 'POST' && pathname === '/api/host/login') {
     if (loginIsBlocked(clientAddress(request))) {
       sendJson(response, 429, { error: 'Too many attempts. Try again later.' });
@@ -1639,6 +3428,17 @@ async function handleApi(request, response, pathname) {
     return;
   }
 
+  if (request.method === 'POST' && pathname === '/api/host/certificate/sign') {
+    await handleHostCertificateSign(request, response);
+    return;
+  }
+
+  if (request.method === 'POST' && pathname === '/api/certificate/verify') {
+    const body = await readBody(request);
+    handleCertificateVerify(request, response, String(body.token || ''));
+    return;
+  }
+
   if (request.method === 'GET' && pathname === '/api/config') {
     const supabase = getSupabasePublicConfig();
     sendJson(response, 200, {
@@ -1647,6 +3447,24 @@ async function handleApi(request, response, pathname) {
       storage: database?.kind || 'unknown',
       storageHealthy: !lastPersistError,
     });
+    return;
+  }
+
+  const hostPhotoMatch = /^\/api\/host\/player\/([A-Za-z0-9_-]{1,40})\/photo$/.exec(
+    pathname,
+  );
+
+  if (request.method === 'GET' && hostPhotoMatch) {
+    await handleHostPlayerPhoto(request, response, hostPhotoMatch[1]);
+    return;
+  }
+
+  const hostAccessMatch = /^\/api\/host\/player\/([A-Za-z0-9_-]{1,40})\/access$/.exec(
+    pathname,
+  );
+
+  if (request.method === 'POST' && hostAccessMatch) {
+    await handleHostPlayerAccess(request, response, hostAccessMatch[1]);
     return;
   }
 
@@ -1660,7 +3478,11 @@ async function handleApi(request, response, pathname) {
       generatedAt: now(),
       storage: database?.kind || 'unknown',
       target: database?.describe?.() || { kind: database?.kind || 'unknown' },
-      database: await database.stats(),
+      database: await withTimeout(
+        database.stats(),
+        10_000,
+        'Database diagnostics timed out.',
+      ),
       state: {
         players: Object.keys(store.players).length,
         booths: Object.keys(store.booths).length,
@@ -1669,6 +3491,11 @@ async function handleApi(request, response, pathname) {
       build: await getBuildId(),
       save: {
         healthy: !lastPersistError,
+        mode: 'debounced',
+        debounceMs: PERSIST_DEBOUNCE_MS,
+        pending: persistDirty,
+        inFlight: Boolean(persistInFlight),
+        failures: persistFailures,
         lastError: lastPersistError || null,
         lastSavedAt: lastPersistAt,
       },
@@ -1748,6 +3575,22 @@ function staticFileFor(pathname) {
     return 'host.html';
   }
 
+  if (
+    pathname === '/leaderboard' ||
+    pathname === '/leaderboard/' ||
+    pathname === '/leaderboard.html'
+  ) {
+    return 'leaderboard.html';
+  }
+
+  if (
+    pathname === '/certificate' ||
+    pathname === '/certificate/' ||
+    pathname === '/certificate.html'
+  ) {
+    return 'certificate.html';
+  }
+
   if (/^\/(css|js|assets)\//.test(pathname)) {
     return pathname.slice(1);
   }
@@ -1799,10 +3642,15 @@ async function serveStatic(request, response, pathname) {
   const extension = path.extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[extension] || 'application/octet-stream';
   const etag = `"${stats.size}-${Math.trunc(stats.mtimeMs)}"`;
+  const cacheControl = decoded.startsWith('/assets/')
+    ? 'public, max-age=86400'
+    : decoded.startsWith('/js/') || decoded.startsWith('/css/')
+      ? 'public, max-age=60'
+      : 'no-cache';
   const headers = {
     ...SECURITY_HEADERS,
     'Content-Type': contentType,
-    'Cache-Control': 'no-cache',
+    'Cache-Control': cacheControl,
     ETag: etag,
     'Last-Modified': stats.mtime.toUTCString(),
   };
@@ -1835,7 +3683,7 @@ async function handleRequest(request, response) {
 
     if (url.pathname === '/health') {
       try {
-        await database.ping();
+        await withTimeout(database.ping(), 5000, 'Database health check timed out.');
         const healthy = !lastPersistError;
         sendJson(response, healthy ? 200 : 503, {
           ok: healthy,
@@ -1891,8 +3739,31 @@ function lanAddresses() {
   return addresses;
 }
 
+async function initDataWithRetry() {
+  const attempts = 5;
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    try {
+      await initData();
+      return;
+    } catch (error) {
+      if (attempt === attempts) {
+        throw error;
+      }
+
+      const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+      console.warn(
+        `[startup] Supabase is not ready (attempt ${attempt}/${attempts}). Retrying in ${
+          delay / 1000
+        }s.`,
+      );
+      await sleep(delay);
+    }
+  }
+}
+
 async function main() {
-  await initData();
+  await initDataWithRetry();
 
   if (!ENV_FILE_LOADED && IS_PRODUCTION) {
     console.warn(`[env] No .env file found at ${path.join(ROOT, '.env')}.`);
@@ -1917,6 +3788,21 @@ async function main() {
         response.destroy();
       }
     });
+  });
+
+  // Keep one Node process efficient for a 100-player event: reuse sockets,
+  // cap slow clients, and protect the event loop from idle request buildup.
+  server.keepAliveTimeout = 65_000;
+  server.headersTimeout = 66_000;
+  server.requestTimeout = 30_000;
+  server.maxRequestsPerSocket = 1000;
+  server.maxConnections = 800;
+  server.on('clientError', (error, socket) => {
+    if (socket.writable) {
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+    } else {
+      socket.destroy();
+    }
   });
 
   server.listen(PORT, HOST, () => {
@@ -1960,11 +3846,16 @@ async function main() {
 
   const shutdown = async () => {
     server.close();
+    server.closeIdleConnections?.();
 
     try {
-      await persist();
-    } catch {
-      // The failure is already logged; continue closing the pool.
+      await withTimeout(
+        persistNow(),
+        15_000,
+        'The final state save timed out.',
+      );
+    } catch (error) {
+      console.error('[store] Final save did not finish:', error.message);
     }
 
     if (database) {

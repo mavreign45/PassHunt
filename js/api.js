@@ -95,11 +95,80 @@ export async function savePassPhrase(words) {
   });
 }
 
+export async function saveCheckin({ phone, location = null } = {}) {
+  return authRequest('/api/profile/checkin', {
+    method: 'POST',
+    body: { phone, location },
+  });
+}
+
 export async function resetPlayerProgress() {
   return authRequest('/api/profile/reset', {
     method: 'POST',
     body: {},
   });
+}
+
+export async function fetchCurrentLobby() {
+  return authRequest('/api/lobbies/current', { method: 'GET' });
+}
+
+export async function createParty(body) {
+  return authRequest('/api/lobbies', { method: 'POST', body });
+}
+
+export async function joinParty(code) {
+  return authRequest('/api/lobbies/join', { method: 'POST', body: { code } });
+}
+
+export async function fetchParty(code, since = null) {
+  const query = since !== null && since !== undefined
+    ? `?since=${encodeURIComponent(String(since))}`
+    : '';
+  return authRequest(`/api/lobbies/${encodeURIComponent(code)}${query}`, {
+    method: 'GET',
+  });
+}
+
+async function partyAction(code, action, body = {}) {
+  return authRequest(`/api/lobbies/${encodeURIComponent(code)}/${action}`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function selectPartyBooth(code, booth) {
+  return partyAction(code, 'select', { booth });
+}
+
+export function startPartyTurn(
+  code,
+  { word = null, category = null, gameState = null } = {},
+) {
+  return partyAction(code, 'start', { word, category, gameState });
+}
+
+export function movePartyGame(
+  code,
+  { version, state, status = 'playing', tries = 1, foundWord = null },
+) {
+  return partyAction(code, 'move', { version, state, status, tries, foundWord });
+}
+
+export function finishPartyTurn(code, { won, tries, foundWord = null }) {
+  return partyAction(code, 'finish', { won, tries, foundWord });
+}
+
+export function passPartyTurn(code) {
+  return partyAction(code, 'pass');
+}
+
+export function leaveParty(code) {
+  return partyAction(code, 'leave');
+}
+
+export function closeParty(code) {
+  return partyAction(code, 'close');
 }
 
 function enqueue(pathname, payload) {
@@ -145,6 +214,13 @@ async function authRequest(pathname, { method = 'POST', body = null } = {}) {
       error.status = response.status;
 
       if (response.status === 401) {
+        unauthorizedHandler?.();
+      }
+
+      if (
+        response.status === 403 &&
+        /suspended|blocked/i.test(String(payload?.error || ''))
+      ) {
         unauthorizedHandler?.();
       }
 

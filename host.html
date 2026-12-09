@@ -79,6 +79,25 @@
           <span class="live-dot"></span>
           <span id="host-updated">Live</span>
         </span>
+        <a
+          class="button button--secondary host-bar__button"
+          id="host-leaderboard-link"
+          href="/leaderboard"
+          target="_blank"
+          rel="noopener"
+          hidden
+        >
+          Leaderboard
+        </a>
+        <button
+          class="button button--quiet host-bar__button"
+          id="host-layout"
+          type="button"
+          aria-pressed="false"
+          hidden
+        >
+          Customize
+        </button>
         <button
           class="icon-button theme-toggle"
           id="host-theme"
@@ -157,7 +176,21 @@
           <div class="host-summary" id="host-summary" aria-label="Hunt summary"></div>
         </div>
 
-        <section class="host-panel" aria-labelledby="leaderboard-title">
+        <div class="host-filters" id="host-filters" aria-label="Dashboard view">
+          <span class="host-filters__label">VIEW</span>
+          <button class="host-filter is-active" type="button" data-host-filter="all">
+            Everyone
+          </button>
+          <button class="host-filter" type="button" data-host-filter="solo">Solo</button>
+          <button class="host-filter" type="button" data-host-filter="party">Party</button>
+          <label class="host-auto-block">
+            <input id="host-auto-block" type="checkbox" />
+            Auto-block risk ≥ 8
+          </label>
+        </div>
+
+        <div class="host-widgets" id="host-widgets">
+        <section class="host-panel host-widget" data-widget="leaderboard" aria-labelledby="leaderboard-title">
           <div class="host-panel__head">
             <div>
               <p class="eyebrow">OVERALL</p>
@@ -185,7 +218,31 @@
           </p>
         </section>
 
-        <section class="host-panel" aria-labelledby="checkpoints-title">
+        <section class="host-panel host-widget" data-widget="players" aria-labelledby="players-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">IDENTITY</p>
+              <h2 id="players-title">Players &amp; check-ins</h2>
+            </div>
+            <span class="host-panel__note">Name · phone · IP · location · photo</span>
+          </div>
+          <div class="host-player-list" id="players-list"></div>
+          <p class="host-empty" id="players-empty" hidden>No players yet.</p>
+        </section>
+
+        <section class="host-panel host-widget" data-widget="parties" aria-labelledby="parties-title">
+          <div class="host-panel__head">
+            <div>
+              <p class="eyebrow">TEAMS</p>
+              <h2 id="parties-title">Parties &amp; certificates</h2>
+            </div>
+            <span class="host-panel__note">Live parties and completed party passes</span>
+          </div>
+          <div class="host-party-list" id="parties-list"></div>
+          <p class="host-empty" id="parties-empty" hidden>No parties yet.</p>
+        </section>
+
+        <section class="host-panel host-widget" data-widget="checkpoints" aria-labelledby="checkpoints-title">
           <div class="host-panel__head">
             <div>
               <p class="eyebrow">CHECKPOINTS</p>
@@ -199,7 +256,7 @@
           </p>
         </section>
 
-        <section class="host-panel" aria-labelledby="activity-title">
+        <section class="host-panel host-widget" data-widget="activity" aria-labelledby="activity-title">
           <div class="host-panel__head">
             <div>
               <p class="eyebrow">RECENT</p>
@@ -224,7 +281,7 @@
           <p class="host-empty" id="activity-empty" hidden>No guesses recorded yet.</p>
         </section>
 
-        <section class="host-panel host-panel--studio" aria-labelledby="studio-title">
+        <section class="host-panel host-panel--studio host-widget" data-widget="studio" aria-labelledby="studio-title">
           <div class="host-panel__head">
             <div>
               <p class="eyebrow">BOOTH QR STUDIO</p>
@@ -344,6 +401,7 @@
             </div>
           </div>
         </section>
+        </div>
 
         <footer class="host-foot">
           <span>Pass Hunt host control · data stored on this server</span>
@@ -351,6 +409,43 @@
         </footer>
       </section>
     </main>
+
+    <dialog
+      class="modal modal--host-cert"
+      id="certificate-dialog"
+      aria-labelledby="host-certificate-title"
+      tabindex="-1"
+    >
+      <button class="modal__close" type="button" data-close-modal aria-label="Close">
+        <svg class="icon"><use href="#icon-x"></use></svg>
+      </button>
+      <div class="host-cert">
+        <p class="eyebrow" id="host-certificate-kicker">CERTIFICATE</p>
+        <h2 class="modal__title" id="host-certificate-title">Certificate</h2>
+        <p class="host-cert__copy" id="host-certificate-copy"></p>
+        <div class="host-cert__frame">
+          <canvas
+            id="host-certificate-canvas"
+            width="1600"
+            height="1131"
+            role="img"
+            aria-label="Pass Hunt certificate"
+          ></canvas>
+        </div>
+        <div class="host-cert__actions">
+          <button class="button button--primary" id="host-certificate-download" type="button">
+            Download PNG
+          </button>
+          <button class="button button--secondary" id="host-certificate-qr-button" type="button">
+            Generate download QR
+          </button>
+        </div>
+        <div class="host-cert__qr" id="host-certificate-qr-wrap" hidden>
+          <img id="host-certificate-qr" alt="Certificate download QR code" />
+          <p>Scan to download this certificate on another device.</p>
+        </div>
+      </div>
+    </dialog>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
     <div id="print-booth" class="print-booth" aria-hidden="true"></div>

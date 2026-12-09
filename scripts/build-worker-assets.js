@@ -21,7 +21,15 @@ function copy(relative) {
 fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
 
-for (const relative of ['index.html', 'host.html', 'css', 'js', 'assets']) {
+for (const relative of [
+  'index.html',
+  'host.html',
+  'leaderboard.html',
+  'certificate.html',
+  'css',
+  'js',
+  'assets',
+]) {
   copy(relative);
 }
 

@@ -1,11 +1,6 @@
-import { Game, GAME_STATUS } from './game.js';
+import { Game, GAME_STATUS, evaluateGuess } from './game.js';
 import { pickRandomAnswer, VALID_GUESSES } from './words.js';
 import { WordleView } from './ui.js';
-
-const wait = (milliseconds) =>
-  new Promise((resolve) => {
-    window.setTimeout(resolve, milliseconds);
-  });
 
 export class StageGame {
   constructor({ onFinish, onGuess }) {
@@ -15,6 +10,12 @@ export class StageGame {
     this.isRevealing = false;
     this.game = null;
     this.gameToken = 0;
+    this.partyMode = false;
+    this.partyState = null;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyTyped = '';
+    this.partyAnswer = '';
     this.view = new WordleView({ onKey: (key) => this.handleKey(key) });
 
     document.addEventListener('keydown', (event) => this.handlePhysicalKey(event));
@@ -25,8 +26,102 @@ export class StageGame {
     this.game = new Game(answer, { validWords: VALID_GUESSES });
     this.active = true;
     this.isRevealing = false;
+    this.partyMode = false;
+    this.partyState = null;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyTyped = '';
+    this.partyAnswer = '';
     this.view.resetBoard();
     this.view.resetKeyboard();
+  }
+
+  startParty(state, { canPlay = false, onMove = null } = {}) {
+    this.gameToken += 1;
+    this.game = null;
+    this.active = true;
+    this.isRevealing = false;
+    this.partyMode = true;
+    this.partyState = null;
+    this.partyCanPlay = false;
+    this.partyOnMove = onMove;
+    this.partyTyped = '';
+    this.partyAnswer = '';
+    this.view.resetBoard();
+    this.view.resetKeyboard();
+
+    if (state) {
+      this.applyPartyState(state, { canPlay, force: true });
+    }
+  }
+
+  capturePartyState() {
+    return this.partyState ? structuredClone(this.partyState) : null;
+  }
+
+  applyPartyState(state, { canPlay = false, force = false } = {}) {
+    if (!this.partyMode || !this.active || !state) {
+      return;
+    }
+
+    state = { ...state, answer: String(state.answer || '').toLowerCase() };
+    const answerChanged = state.answer !== this.partyAnswer;
+
+    if (answerChanged || force || !this.partyState) {
+      this.partyAnswer = state.answer;
+      this.partyTyped = '';
+      this.view.resetBoard();
+      this.view.resetKeyboard();
+    }
+
+    this.partyState = state;
+    this.partyCanPlay = Boolean(canPlay) && state.status === 'playing';
+    this.partyTyped = '';
+    this.renderPartyState();
+  }
+
+  renderPartyState() {
+    const state = this.partyState;
+
+    if (!state) {
+      return;
+    }
+
+    const guesses = Array.isArray(state.guesses) ? state.guesses : [];
+    const keyboard = {};
+
+    for (const [index, guess] of guesses.entries()) {
+      this.view.showGuess(index, guess.word, guess.result);
+
+      for (const [column, letter] of [...guess.word].entries()) {
+        const result = guess.result[column];
+        const rank = result === 'correct' ? 2 : result === 'present' ? 1 : 0;
+        const current = keyboard[letter];
+        const currentRank =
+          current === 'correct' ? 2 : current === 'present' ? 1 : current ? 0 : -1;
+
+        if (rank > currentRank) {
+          keyboard[letter] = result;
+        }
+      }
+    }
+
+    this.view.updateKeyboard(keyboard);
+    this.view.renderGuess(guesses.length, this.partyTyped);
+
+    if (state.status === 'won' && guesses.length) {
+      this.view.playWinAnimation(guesses.length - 1);
+    }
+  }
+
+  setPartyTurn(canPlay) {
+    if (!this.partyMode) {
+      return;
+    }
+
+    this.partyCanPlay = Boolean(canPlay) && this.partyState?.status === 'playing';
+    this.partyTyped = '';
+    this.renderPartyState();
   }
 
   startRandom() {
@@ -48,6 +143,11 @@ export class StageGame {
     this.active = false;
     this.isRevealing = false;
     this.gameToken += 1;
+    this.partyMode = false;
+    this.partyState = null;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyTyped = '';
   }
 
   focus() {
@@ -115,7 +215,27 @@ export class StageGame {
   }
 
   addLetter(letter) {
-    if (!this.canPlay() || !this.game.addLetter(letter)) {
+    if (!this.canPlay()) {
+      return;
+    }
+
+    if (this.partyMode) {
+      const normalized = String(letter ?? '').toLowerCase();
+
+      if (!/^[a-z]$/.test(normalized) || this.partyTyped.length >= 5) {
+        return;
+      }
+
+      this.partyTyped += normalized;
+      this.view.renderGuess(
+        this.partyState.guesses.length,
+        this.partyTyped,
+        this.partyTyped.length - 1,
+      );
+      return;
+    }
+
+    if (!this.game.addLetter(letter)) {
       return;
     }
 
@@ -127,15 +247,91 @@ export class StageGame {
   }
 
   removeLetter() {
-    if (!this.canPlay() || !this.game.removeLetter()) {
+    if (!this.canPlay()) {
+      return;
+    }
+
+    if (this.partyMode) {
+      if (!this.partyTyped) {
+        return;
+      }
+
+      this.partyTyped = this.partyTyped.slice(0, -1);
+      this.view.renderGuess(this.partyState.guesses.length, this.partyTyped);
+      return;
+    }
+
+    if (!this.game.removeLetter()) {
       return;
     }
 
     this.view.renderGuess(this.game.rowIndex, this.game.currentGuess);
   }
 
+  async submitPartyGuess() {
+    const state = this.partyState;
+    const word = this.partyTyped;
+
+    if (!state || word.length < 5) {
+      this.view.shakeRow(state?.guesses.length ?? 0);
+      this.view.showToast('Not enough letters');
+      return;
+    }
+
+    if (!VALID_GUESSES.has(word) && word !== state.answer) {
+      this.view.shakeRow(state.guesses.length);
+      this.view.showToast('Not in word list');
+      return;
+    }
+
+    const token = this.gameToken;
+    const answer = String(state.answer || '').toLowerCase();
+    const result = evaluateGuess(word, answer);
+    const nextState = {
+      ...state,
+      answer,
+      guesses: [...state.guesses, { word, result }],
+      status: word === answer ? 'won' : 'playing',
+    };
+
+    this.isRevealing = true;
+    this.partyCanPlay = false;
+    this.partyTyped = '';
+    const rowIndex = state.guesses.length;
+
+    try {
+      await this.view.revealGuess(rowIndex, word, result);
+
+      if (!this.isCurrent(token)) {
+        return;
+      }
+
+      this.partyState = nextState;
+      this.renderPartyState();
+
+      if (nextState.status === 'won') {
+        this.view.playWinAnimation(rowIndex);
+      }
+
+      this.partyOnMove?.({
+        state: nextState,
+        status: nextState.status,
+        tries: nextState.guesses.length,
+      });
+    } finally {
+      if (token === this.gameToken) {
+        this.isRevealing = false;
+      }
+    }
+  }
+
   async submitGuess() {
     if (!this.canPlay()) {
+      return;
+    }
+
+    if (this.partyMode) {
+      await this.submitPartyGuess();
       return;
     }
 
@@ -183,7 +379,6 @@ export class StageGame {
 
       if (outcome.status === GAME_STATUS.WON) {
         this.view.playWinAnimation(outcome.rowIndex);
-        await wait(1050);
         if (!this.isCurrent(token)) {
           return;
         }
@@ -202,6 +397,16 @@ export class StageGame {
   }
 
   canPlay() {
+    if (this.partyMode) {
+      return (
+        this.active &&
+        this.partyCanPlay &&
+        this.partyState?.status === GAME_STATUS.PLAYING &&
+        !this.isRevealing &&
+        !document.querySelector('dialog[open]')
+      );
+    }
+
     return (
       this.active &&
       !this.isRevealing &&

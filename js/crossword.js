@@ -4,7 +4,7 @@ import {
   validateCrosswordPuzzle,
 } from './crossword-core.js';
 
-const WIN_DELAY_MS = 900;
+const CELEBRATE_STEP_MS = 30;
 const KEYBOARD_ROWS = ['QWERTYUIOP', 'ASDFGHJKL', 'ZXCVBNM'];
 
 export class CrosswordGame {
@@ -12,7 +12,6 @@ export class CrosswordGame {
     this.onFinish = onFinish;
     this.active = false;
     this.solved = false;
-    this.finishing = false;
     this.puzzle = null;
     this.entries = [];
     this.cells = [];
@@ -24,9 +23,11 @@ export class CrosswordGame {
     this.checked = false;
     this.locked = new Set();
     this.solvedSlots = new Set();
-    this.runId = 0;
-    this.finishTimer = null;
     this.clueButtons = new Map();
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
 
     this.root = document.querySelector('#crossword-stage');
     this.board = document.querySelector('#crossword-board');
@@ -57,16 +58,13 @@ export class CrosswordGame {
     return this.active && !this.solved;
   }
 
-  get isFinishing() {
-    return this.active && this.solved && this.finishing;
-  }
-
   start(puzzle = null) {
-    this.runId += 1;
-    this.clearFinishTimer();
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
     this.active = true;
     this.solved = false;
-    this.finishing = false;
     this.mistakes = 0;
     this.wrong = new Set();
     this.checked = false;
@@ -109,11 +107,160 @@ export class CrosswordGame {
     this.focus();
   }
 
+  startParty(state, { canPlay = false, onMove = null } = {}) {
+    const puzzle =
+      state?.puzzle && validateCrosswordPuzzle(state.puzzle)
+        ? state.puzzle
+        : null;
+
+    this.start(puzzle);
+    this.partyMode = true;
+    this.partyOnMove = onMove;
+    this.partyCanPlay = Boolean(canPlay);
+    this.applyPartyState(
+      state || {
+        puzzle: this.puzzle,
+        entries: this.puzzle.grid.map((row) => row.map(() => '')),
+        mistakes: 0,
+        checked: false,
+        wrong: [],
+        locked: [],
+        solvedSlots: [],
+        status: 'playing',
+      },
+      { canPlay },
+    );
+  }
+
+  capturePartyState() {
+    if (!this.partyMode || !this.puzzle) {
+      return null;
+    }
+
+    return {
+      puzzle: this.puzzle,
+      entries: this.entries.map((row) => [...row]),
+      mistakes: this.mistakes,
+      checked: this.checked,
+      wrong: [...this.wrong],
+      locked: [...this.locked],
+      solvedSlots: [...this.solvedSlots],
+      status: this.solved ? 'won' : 'playing',
+    };
+  }
+
+  applyPartyState(state, { canPlay = false } = {}) {
+    if (
+      !this.partyMode ||
+      !state ||
+      !state.puzzle ||
+      !validateCrosswordPuzzle(state.puzzle)
+    ) {
+      return;
+    }
+
+    if (
+      !this.puzzle ||
+      JSON.stringify(this.puzzle.grid) !== JSON.stringify(state.puzzle?.grid) ||
+      JSON.stringify(this.puzzle.slots) !== JSON.stringify(state.puzzle?.slots)
+    ) {
+      const onMove = this.partyOnMove;
+      this.startParty(state, { canPlay, onMove });
+      return;
+    }
+
+    if (
+      !Array.isArray(state.entries) ||
+      state.entries.length !== this.puzzle.rows ||
+      state.entries.some((row) => !Array.isArray(row))
+    ) {
+      return;
+    }
+
+    this.entries = state.entries.map((row) => [...row]);
+    this.mistakes = Number.isInteger(state.mistakes) ? state.mistakes : 0;
+    this.checked = Boolean(state.checked);
+    this.wrong = new Set(Array.isArray(state.wrong) ? state.wrong : []);
+    this.locked = new Set(Array.isArray(state.locked) ? state.locked : []);
+    this.solvedSlots = new Set(
+      Array.isArray(state.solvedSlots) ? state.solvedSlots : [],
+    );
+    this.solved = state.status === 'won';
+    this.partyCanPlay = Boolean(canPlay) && !this.solved;
+    this.root.classList.toggle('is-won', this.solved);
+
+    if (!this.solved && this.partyCanPlay && !this.selection) {
+      this.selectDefaultPartyCell();
+    }
+
+    if (!this.partyCanPlay) {
+      this.selection = null;
+    }
+
+    this.render();
+
+    if (this.solved) {
+      this.setMessage('Crossword complete.', 'success');
+    } else if (this.partyCanPlay) {
+      this.setMessage('Your turn: tap a square and enter one letter.');
+      this.focus();
+    } else {
+      this.setMessage('Waiting for the next player.');
+    }
+  }
+
+  setPartyTurn(canPlay) {
+    if (!this.partyMode) {
+      return;
+    }
+
+    this.partyCanPlay = Boolean(canPlay) && !this.solved;
+
+    if (!this.partyCanPlay) {
+      this.selection = null;
+    } else if (!this.selection) {
+      this.selectDefaultPartyCell();
+    }
+
+    this.render();
+
+    if (this.partyCanPlay) {
+      this.setMessage('Your turn: fill in a whole word. Your turn ends when it is complete.');
+      this.focus();
+    } else if (!this.solved) {
+      this.setMessage('Waiting for the next player.');
+    }
+  }
+
+  selectDefaultPartyCell() {
+    if (!this.puzzle) {
+      return;
+    }
+
+    for (const slot of this.puzzle.slots) {
+      if (this.solvedSlots.has(slotKey(slot.direction, slot.number))) {
+        continue;
+      }
+
+      const cell = slot.cells.find(
+        (candidate) => !this.locked.has(cellKey(candidate.row, candidate.column)),
+      );
+
+      if (cell) {
+        this.direction = slot.direction;
+        this.selection = { row: cell.row, column: cell.column };
+        return;
+      }
+    }
+  }
+
   deactivate() {
-    this.runId += 1;
     this.active = false;
     this.solved = false;
-    this.finishing = false;
+    this.partyMode = false;
+    this.partyCanPlay = false;
+    this.partyOnMove = null;
+    this.partyState = null;
     this.puzzle = null;
     this.entries = [];
     this.cells = [];
@@ -124,7 +271,6 @@ export class CrosswordGame {
     this.checked = false;
     this.locked = new Set();
     this.solvedSlots = new Set();
-    this.clearFinishTimer();
     this.root.classList.remove('is-won', 'is-shaking');
     this.board.replaceChildren();
     this.clueList?.replaceChildren();
@@ -286,7 +432,12 @@ export class CrosswordGame {
   handleBoardClick(event) {
     const cell = event.target.closest('.crossword-cell[data-row]');
 
-    if (!cell || !this.board.contains(cell) || !this.isPlaying) {
+    if (
+      !cell ||
+      !this.board.contains(cell) ||
+      !this.isPlaying ||
+      (this.partyMode && !this.partyCanPlay)
+    ) {
       return;
     }
 
@@ -296,7 +447,12 @@ export class CrosswordGame {
   handleClueClick(event) {
     const button = event.target.closest('[data-crossword-direction]');
 
-    if (!button || !this.clueList?.contains(button) || !this.isPlaying) {
+    if (
+      !button ||
+      !this.clueList?.contains(button) ||
+      !this.isPlaying ||
+      (this.partyMode && !this.partyCanPlay)
+    ) {
       return;
     }
 
@@ -310,7 +466,12 @@ export class CrosswordGame {
   handleKeyboardClick(event) {
     const button = event.target.closest('[data-crossword-key]');
 
-    if (!button || !this.keyboard?.contains(button) || !this.isPlaying) {
+    if (
+      !button ||
+      !this.keyboard?.contains(button) ||
+      !this.isPlaying ||
+      (this.partyMode && !this.partyCanPlay)
+    ) {
       return;
     }
 
@@ -328,6 +489,7 @@ export class CrosswordGame {
   handlePhysicalKey(event) {
     if (
       !this.isPlaying ||
+      (this.partyMode && !this.partyCanPlay) ||
       event.defaultPrevented ||
       event.metaKey ||
       event.ctrlKey ||
@@ -498,7 +660,12 @@ export class CrosswordGame {
   }
 
   enterLetter(letter) {
-    if (!this.isPlaying || !this.selection || !/^[A-Z]$/.test(letter)) {
+    if (
+      !this.isPlaying ||
+      !this.selection ||
+      !/^[A-Z]$/.test(letter) ||
+      (this.partyMode && !this.partyCanPlay)
+    ) {
       return;
     }
 
@@ -506,6 +673,11 @@ export class CrosswordGame {
     const slot = this.activeSlot();
 
     if (!slot) {
+      return;
+    }
+
+    if (this.partyMode) {
+      this.enterPartyLetter(letter, row, column);
       return;
     }
 
@@ -548,6 +720,97 @@ export class CrosswordGame {
       this.focusNextUnsolvedSlot();
     } else {
       this.advanceInSlot(slot);
+    }
+  }
+
+  enterPartyLetter(letter, row, column) {
+    if (this.locked.has(cellKey(row, column))) {
+      this.setMessage('That square is locked by a correct answer.');
+      return;
+    }
+
+    this.entries[row][column] = letter;
+    this.refreshWrongCells();
+
+    const attempted = this.puzzle.slots.filter(
+      (slot) =>
+        !this.solvedSlots.has(slotKey(slot.direction, slot.number)) &&
+        slot.cells.some((cell) => cell.row === row && cell.column === column) &&
+        slot.cells.every((cell) => this.entries[cell.row][cell.column]),
+    );
+
+    if (!attempted.length) {
+      const slot = this.activeSlot();
+
+      if (slot) {
+        const open = slot.cells.filter((cell) => !this.entries[cell.row][cell.column]).length;
+        this.setMessage(
+          `${open} ${open === 1 ? 'square' : 'squares'} left in this word. Your turn ends when it is complete.`,
+        );
+        this.advanceInSlot(slot);
+      }
+
+      this.render();
+      return;
+    }
+
+    const solved = this.checkSolvedSlots();
+    const correct = solved.length === attempted.length;
+    this.checked = true;
+    this.refreshWrongCells();
+    this.partyCanPlay = false;
+
+    if (this.isFull() && !this.wrong.size) {
+      this.solved = true;
+      this.celebrate();
+      this.setMessage('Crossword complete!', 'success');
+      this.render();
+      this.board.blur();
+      this.sendPartyWin();
+      return;
+    }
+
+    if (correct) {
+      const answers = solved.map((candidate) => `“${candidate.answer}”`).join(', ');
+      this.setMessage(`${answers} correct — locked in green. Turn passes.`, 'success');
+    } else {
+      this.mistakes += 1;
+      this.root.classList.remove('is-shaking');
+      void this.root.offsetWidth;
+      this.root.classList.add('is-shaking');
+      this.setMessage(
+        'Not quite — the red squares need fixing. Turn passes to the next player.',
+        'error',
+      );
+    }
+
+    this.render();
+    const state = this.capturePartyState();
+    this.partyState = state;
+    this.partyOnMove?.({
+      state,
+      status: 'playing',
+      tries: Math.max(1, this.mistakes + 1),
+    });
+  }
+
+  sendPartyWin() {
+    const state = this.capturePartyState();
+    this.partyState = state;
+    this.partyOnMove?.({
+      state,
+      status: 'won',
+      tries: Math.max(1, this.mistakes + 1),
+    });
+  }
+
+  celebrate() {
+    this.root.classList.add('is-won');
+
+    for (const cell of this.board.querySelectorAll('.crossword-cell[data-row]')) {
+      const delay =
+        (Number(cell.dataset.row) + Number(cell.dataset.column)) * CELEBRATE_STEP_MS;
+      cell.style.setProperty('--celebrate-delay', `${delay}ms`);
     }
   }
 
@@ -607,7 +870,12 @@ export class CrosswordGame {
   }
 
   backspace() {
-    if (!this.isPlaying) {
+    if (!this.isPlaying || (this.partyMode && !this.partyCanPlay)) {
+      return;
+    }
+
+    if (this.partyMode) {
+      this.setMessage('Each turn places one letter. Correct a square on a later turn.');
       return;
     }
 
@@ -759,32 +1027,20 @@ export class CrosswordGame {
     }
 
     this.solved = true;
-    this.finishing = true;
     this.wrong = new Set();
-    this.root.classList.add('is-won');
+    this.celebrate();
     this.setMessage(
       this.mistakes === 0 ? 'Crossword complete — no mistakes.' : 'Crossword complete!',
       'success',
     );
     this.render();
     this.board.blur();
-
-    const runId = this.runId;
-    const mistakes = this.mistakes;
-    this.clearFinishTimer();
-    this.finishTimer = window.setTimeout(() => {
-      if (this.runId !== runId) {
-        return;
-      }
-
-      this.finishing = false;
-      this.onFinish?.({
-        won: true,
-        tries: Math.max(1, mistakes + 1),
-        mistakes,
-        answer: 'CROSSWORD',
-      });
-    }, WIN_DELAY_MS);
+    this.onFinish?.({
+      won: true,
+      tries: Math.max(1, this.mistakes + 1),
+      mistakes: this.mistakes,
+      answer: 'CROSSWORD',
+    });
   }
 
   render() {
@@ -904,13 +1160,6 @@ export class CrosswordGame {
       this.message.dataset.state = state;
     } else {
       delete this.message.dataset.state;
-    }
-  }
-
-  clearFinishTimer() {
-    if (this.finishTimer) {
-      window.clearTimeout(this.finishTimer);
-      this.finishTimer = null;
     }
   }
 

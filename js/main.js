@@ -6,6 +6,7 @@ import {
   recordStageStart,
   resetPlayerProgress,
   resolveBoothCode,
+  saveCheckin,
   savePassPhrase,
   setUnauthorizedHandler,
   updateProfilePhoto,
@@ -38,6 +39,7 @@ import {
   createPlayerFromAccount,
   ensurePassPhrase,
   loadPlayer,
+  updatePlayerCheckin,
   updatePlayerPicture,
 } from './profile.js';
 import {
@@ -50,6 +52,7 @@ import {
 } from './qr.js';
 import { QrScanner } from './scanner.js';
 import { StageGame } from './stage.js';
+import { LobbyManager } from './lobby.js';
 import { SudokuGame } from './sudoku.js';
 import { ZipGame } from './zip.js';
 import { ClownfishGame } from './clownfish.js';
@@ -70,6 +73,8 @@ import {
   saveTheme,
   stageList,
 } from './storage.js';
+const WIN_CELEBRATION_MS = 1000;
+
 class PassHuntApp {
   constructor() {
     this.currentScreen = 'home';
@@ -138,8 +143,35 @@ class PassHuntApp {
       onFinish: (outcome) => this.handleStageFinish(outcome),
     });
     this.avatarCropper = new AvatarCropper();
+    this.scanIntent = 'solo';
+    this.codeIntent = 'solo';
+    this.lobbyResult = false;
+    this.winCelebrationAt = 0;
+    this.winPopupPending = false;
+    this.partyGameVersion = null;
+    this.partyGameStartedAt = null;
+    this.autoOpenedGameAt = null;
+    this.partyLaunchTimer = null;
+    this.partyLaunchToken = 0;
+    this.partyLaunching = false;
+    this.checkinLocation = null;
+    this.checkinBusy = false;
+    this.checkinPromptTimer = null;
+    this.scanCheckinAttempted = false;
+    this.scanCheckinStream = null;
 
     this.cacheElements();
+    this.lobby = new LobbyManager({
+      getPlayer: () => this.player,
+      isAuthenticated: () => this.authenticated,
+      requestAuth: () => this.openAuthDialog({ intent: 'lobby' }),
+      playStage: (stage) => this.openStage(stage),
+      requestScan: () => this.startLobbyScan(),
+      requestCode: () => this.openLobbyCodeDialog(),
+      copyText: (value, message) => this.copyText(value, message),
+      toast: (message) => this.showToast(message),
+      onUpdate: (lobby) => this.handleLobbyUpdate(lobby),
+    });
     this.bindEvents();
     this.applyTheme(this.getInitialTheme(), { persist: false });
     this.applySound(loadSound(), { persist: false });
@@ -179,8 +211,19 @@ class PassHuntApp {
       profileSource: byId('profile-source'),
       profileName: byId('profile-name'),
       profileEmail: byId('profile-email'),
+      profileCheckin: byId('profile-checkin'),
       profilePhotoButton: byId('profile-photo-button'),
       profilePhotoInput: byId('profile-photo-input'),
+      checkinDialog: byId('checkin-dialog'),
+      checkinFullName: byId('checkin-full-name'),
+      checkinGmail: byId('checkin-gmail'),
+      checkinGmailName: byId('checkin-gmail-name'),
+      checkinPhone: byId('checkin-phone'),
+      checkinLocation: byId('checkin-location'),
+      checkinLocationStatus: byId('checkin-location-status'),
+      checkinStatus: byId('checkin-status'),
+      checkinSave: byId('checkin-save'),
+      checkinSkip: byId('checkin-skip'),
       musicPlayer: byId('music-player'),
       musicTrackSelect: byId('music-track'),
       musicFileName: byId('music-file-name'),
@@ -200,6 +243,15 @@ class PassHuntApp {
       stageState: byId('stage-state'),
       stageAttempts: byId('stage-attempts'),
       stageGame: byId('stage-game'),
+      partyTurnBar: byId('party-turn-bar'),
+      partyTurnLabel: byId('party-turn-label'),
+      partyTurnNote: byId('party-turn-note'),
+      partyLaunch: byId('party-launch'),
+      partyLaunchCopy: byId('party-launch-copy'),
+      partyLaunchBooth: byId('party-launch-booth'),
+      partyLaunchGame: byId('party-launch-game'),
+      partyLaunchCount: byId('party-launch-count'),
+      partyLaunchHint: byId('party-launch-hint'),
       board: byId('board'),
       boardScroll: byId('board-scroll'),
       keyboard: byId('keyboard'),
@@ -210,6 +262,9 @@ class PassHuntApp {
       crosswordStage: byId('crossword-stage'),
       scanner: byId('scanner'),
       scannerState: byId('scanner-state'),
+      scannerCheckin: byId('scanner-checkin'),
+      scannerCheckinCount: byId('scanner-checkin-count'),
+      scanPhotoNotice: byId('scan-photo-notice'),
       scannerPlaceholderText: document.querySelector('#scanner-placeholder p'),
       scannerRetry: byId('scanner-retry'),
       qrFile: byId('qr-file'),
@@ -361,6 +416,10 @@ class PassHuntApp {
     }
     this.el.profileLogout.addEventListener('click', () => this.handleLogout());
     this.el.profileReset.addEventListener('click', () => this.openResetDialog());
+    this.el.profileCheckin.addEventListener('click', () => this.openCheckinDialog());
+    this.el.checkinLocation.addEventListener('click', () => this.captureCheckinLocation());
+    this.el.checkinSave.addEventListener('click', () => this.handleCheckinSave());
+    this.el.checkinSkip.addEventListener('click', () => this.el.checkinDialog.close());
     this.el.resetCancel.addEventListener('click', () => this.el.resetDialog.close());
     this.el.resetConfirm.addEventListener('click', () => this.handleResetProgress());
     this.el.profilePhotoButton.addEventListener('click', () =>
@@ -783,6 +842,145 @@ class PassHuntApp {
     this.openDialog(this.el.profileDialog);
   }
 
+  openCheckinDialog() {
+    if (!this.authenticated || !this.player) {
+      return;
+    }
+
+    this.checkinLocation = this.player.checkin || null;
+    this.el.checkinFullName.value = this.player.fullName || this.player.name || '';
+    this.el.checkinGmail.value =
+      this.player.gmail || (this.player.source === 'google' ? this.player.email || '' : '');
+    this.el.checkinGmailName.value =
+      this.player.gmailName || (this.player.source === 'google' ? this.player.name || '' : '');
+    this.el.checkinPhone.value = this.player.phone || '';
+    this.el.checkinStatus.textContent = '';
+    this.el.checkinSave.disabled = false;
+    this.el.checkinSave.textContent = 'Save check-in';
+    this.updateCheckinLocationStatus();
+    this.openDialog(this.el.checkinDialog);
+  }
+
+  updateCheckinLocationStatus() {
+    const location = this.checkinLocation;
+
+    if (!location) {
+      this.el.checkinLocationStatus.textContent = 'Location not shared yet.';
+      return;
+    }
+
+    const accuracy = Number(location.accuracy);
+    this.el.checkinLocationStatus.textContent = Number.isFinite(accuracy)
+      ? `Location captured (about ${Math.round(accuracy)} m accuracy).`
+      : 'Location captured.';
+  }
+
+  scheduleCheckinPrompt() {
+    window.clearTimeout(this.checkinPromptTimer);
+    this.checkinPromptTimer = null;
+
+    if (
+      !this.authenticated ||
+      !this.player ||
+      (this.player.phone && this.player.fullName) ||
+      this.checkinPromptTimer
+    ) {
+      return;
+    }
+
+    this.checkinPromptTimer = window.setTimeout(() => {
+      this.checkinPromptTimer = null;
+
+      if (
+        this.authenticated &&
+        this.currentScreen === 'home' &&
+        !document.querySelector('dialog[open]')
+      ) {
+        this.openCheckinDialog();
+      }
+    }, 1600);
+  }
+
+  captureCheckinLocation() {
+    if (!navigator.geolocation) {
+      this.el.checkinLocationStatus.textContent =
+        'This browser does not support location sharing.';
+      return;
+    }
+
+    this.el.checkinLocation.disabled = true;
+    this.el.checkinLocation.textContent = 'Getting location…';
+    this.el.checkinLocationStatus.textContent = 'Waiting for location permission…';
+
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        this.checkinLocation = {
+          latitude: Number(position.coords.latitude.toFixed(6)),
+          longitude: Number(position.coords.longitude.toFixed(6)),
+          accuracy: Number.isFinite(position.coords.accuracy)
+            ? Math.round(position.coords.accuracy)
+            : null,
+        };
+        this.el.checkinLocation.disabled = false;
+        this.el.checkinLocation.textContent = 'Update my location';
+        this.updateCheckinLocationStatus();
+      },
+      (error) => {
+        this.el.checkinLocation.disabled = false;
+        this.el.checkinLocation.textContent = 'Use my current location';
+        this.el.checkinLocationStatus.textContent =
+          error.code === error.PERMISSION_DENIED
+            ? 'Location permission was denied. You can continue without it.'
+            : 'Location could not be read. You can continue without it.';
+      },
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
+    );
+  }
+
+  async handleCheckinSave() {
+    if (this.checkinBusy || !this.authenticated || !this.player) {
+      return;
+    }
+
+    this.checkinBusy = true;
+    this.el.checkinSave.disabled = true;
+    this.el.checkinSave.textContent = 'Saving…';
+    this.el.checkinStatus.textContent = '';
+
+    try {
+      const payload = await saveCheckin({
+        phone: this.el.checkinPhone.value.trim(),
+        fullName: this.el.checkinFullName.value.trim(),
+        gmail: this.el.checkinGmail.value.trim(),
+        gmailName: this.el.checkinGmailName.value.trim(),
+        location: this.checkinLocation,
+      });
+
+      if (!payload?.profile) {
+        throw new Error('The check-in could not be saved.');
+      }
+
+      this.player = updatePlayerCheckin(this.player, {
+        phone: payload.profile.phone,
+        fullName: payload.profile.fullName,
+        gmail: payload.profile.gmail,
+        gmailName: payload.profile.gmailName,
+        checkin: payload.profile.checkin,
+        checkinPhoto: payload.profile.photo,
+      });
+      this.syncProfileDialog();
+      this.el.checkinDialog.close();
+      this.showToast('Check-in saved');
+    } catch (error) {
+      this.el.checkinStatus.textContent =
+        error.message || 'The check-in could not be saved.';
+    } finally {
+      this.checkinBusy = false;
+      this.el.checkinSave.disabled = false;
+      this.el.checkinSave.textContent = 'Save check-in';
+    }
+  }
+
   openResetDialog() {
     if (!this.authenticated || !this.player) {
       return;
@@ -1096,6 +1294,9 @@ class PassHuntApp {
       case 'scan':
         this.requestScanFlow();
         break;
+      case 'open-lobby':
+        this.openLobby();
+        break;
       case 'go-home':
         this.goHome();
         break;
@@ -1175,9 +1376,16 @@ class PassHuntApp {
         const payload = await fetchSession();
 
         if (payload?.authenticated && payload.user) {
-          await this.applyAccount(payload.user, payload.progress);
+          await this.applyAccount(payload.user, payload.progress, payload.profile);
         } else {
           this.authenticated = false;
+
+          if (payload?.blocked) {
+            this.player = null;
+            this.progress = { stages: {}, verified: false, verifiedAt: null };
+            clearPlayer();
+            clearProgress();
+          }
         }
       } else {
         this.authenticated = false;
@@ -1195,7 +1403,7 @@ class PassHuntApp {
     this.refreshProgress();
   }
 
-  async applyAccount(user, progress) {
+  async applyAccount(user, progress, profile = null) {
     const previous = this.player;
     const sameAccount = Boolean(previous && previous.id === user.id);
     const legacyGuest = previous?.source === 'guest';
@@ -1205,6 +1413,29 @@ class PassHuntApp {
         previous.email.toLowerCase() === user.email.toLowerCase(),
     );
     const canMergeLocal = sameAccount || legacyGuest || sameEmail;
+    const account = {
+      ...user,
+      fullName: String(
+        profile?.fullName || user.fullName || (canMergeLocal ? previous?.fullName : '') || '',
+      ).slice(0, 80),
+      gmail: String(
+        profile?.gmail || user.gmail || (canMergeLocal ? previous?.gmail : '') || '',
+      ).slice(0, 120),
+      gmailName: String(
+        profile?.gmailName || user.gmailName || (canMergeLocal ? previous?.gmailName : '') || '',
+      ).slice(0, 80),
+      phone:
+        String(profile?.phone || user.phone || (canMergeLocal ? previous?.phone : '') || '').slice(
+          0,
+          24,
+        ),
+      checkin:
+        profile?.checkin ||
+        user.checkin ||
+        (canMergeLocal ? previous?.checkin : null) ||
+        null,
+      photo: Boolean(profile?.photo),
+    };
     const localWords =
       canMergeLocal &&
       Array.isArray(previous?.passPhrase) &&
@@ -1223,7 +1454,7 @@ class PassHuntApp {
       clearProgress();
     }
 
-    this.player = createPlayerFromAccount(user, serverWords || localWords);
+    this.player = createPlayerFromAccount(account, serverWords || localWords);
     this.authenticated = true;
 
     if (!serverWords) {
@@ -1242,6 +1473,7 @@ class PassHuntApp {
 
     this.updateProfileButton();
     this.refreshProgress();
+    this.scheduleCheckinPrompt();
   }
 
   handleUnauthorized() {
@@ -1254,7 +1486,12 @@ class PassHuntApp {
     }
 
     this.openAuthDialog({
-      intent: this.currentScreen === 'stage' ? 'resume' : 'home',
+      intent:
+        this.currentScreen === 'stage'
+          ? 'resume'
+          : this.currentScreen === 'lobby'
+            ? 'lobby'
+            : 'home',
     });
   }
 
@@ -1289,11 +1526,520 @@ class PassHuntApp {
 
   requestScanFlow() {
     if (!this.authenticated || !this.player) {
-      this.openAuthDialog({ intent: 'scan' });
+      this.openAuthDialog({ intent: 'lobby' });
       return;
     }
 
-    this.startScanFlow();
+    if (!this.lobby?.state) {
+      this.startScanFlow('solo');
+      return;
+    }
+
+    this.startLobbyScan();
+  }
+
+  openLobby() {
+    if (!this.authenticated || !this.player) {
+      this.openAuthDialog({ intent: 'lobby' });
+      return;
+    }
+
+    this.navigate('lobby');
+  }
+
+  startLobbyScan() {
+    if (!this.activeLobbyReady()) {
+      return;
+    }
+
+    this.startScanFlow('lobby');
+  }
+
+  openLobbyCodeDialog() {
+    if (!this.activeLobbyReady()) {
+      return;
+    }
+
+    this.openCodeDialog('lobby');
+  }
+
+  activeLobbyReady() {
+    if (!this.lobby?.state) {
+      this.showToast('Join a party first');
+      return false;
+    }
+
+    if (!this.lobby.state.viewer.isLeader && !this.lobby.state.viewer.isTurn) {
+      this.showToast('Wait for the leader or the turn player to choose the booth');
+      return false;
+    }
+
+    if (this.lobby.state.game) {
+      this.showToast('A shared game is already in progress');
+      return false;
+    }
+
+    return true;
+  }
+
+  handleLobbyUpdate(lobby) {
+    if (!lobby) {
+      this.cancelPartyLaunch();
+
+      if (this.activeStage?.lobbyCode && this.partyGameVersion !== null) {
+        this.closeAllDialogs();
+        this.deactivateStageGames();
+        this.activeStage = null;
+        this.activeAttemptId = null;
+        this.partyGameVersion = null;
+        this.partyGameStartedAt = null;
+        this.lobby.setGameWatching(false);
+        this.navigate('lobby');
+        this.showToast('The party ended');
+      }
+
+      return;
+    }
+
+    if (this.activeStage?.lobbyCode === lobby.code) {
+      if (lobby.game && lobby.stage) {
+        this.updatePartyTurnBar(lobby);
+        this.applyPartyGameState(
+          lobby.game,
+          Boolean(lobby.viewer.isTurn) && !this.partyLaunching,
+        );
+      } else if (
+        this.partyGameVersion !== null &&
+        !this.winPopupPending &&
+        !this.lobbyResult
+      ) {
+        this.exitPartyStage(lobby);
+      }
+
+      return;
+    }
+
+    if (!lobby.game || !lobby.stage) {
+      this.cancelPartyLaunch();
+      return;
+    }
+
+    if (this.currentScreen !== 'lobby') {
+      return;
+    }
+
+    if (lobby.game.startedAt !== this.autoOpenedGameAt) {
+      this.autoOpenedGameAt = lobby.game.startedAt;
+      this.launchPartyGame(lobby);
+    } else if (this.partyLaunching) {
+      this.updatePartyLaunchCopy(lobby);
+    }
+  }
+
+  launchPartyGame(lobby) {
+    if (!lobby?.game || !lobby?.stage) {
+      return;
+    }
+
+    this.cancelPartyLaunch();
+    this.autoOpenedGameAt = lobby.game.startedAt;
+    this.partyLaunching = true;
+
+    if (
+      this.currentScreen === 'stage' &&
+      this.activeStage?.lobbyCode === lobby.code
+    ) {
+      this.applyPartyGameState(lobby.game, false, { force: true });
+      this.updatePartyTurnBar(lobby);
+    }
+
+    this.updatePartyLaunchCopy(lobby);
+    this.el.partyLaunch.hidden = false;
+
+    const token = ++this.partyLaunchToken;
+    let remaining = 3;
+
+    const tick = () => {
+      if (token !== this.partyLaunchToken) {
+        return;
+      }
+
+      if (remaining <= 0) {
+        this.el.partyLaunchCount.textContent = 'GO';
+        this.partyLaunchTimer = window.setTimeout(() => {
+          if (token === this.partyLaunchToken) {
+            this.finishPartyLaunch();
+          }
+        }, 450);
+        return;
+      }
+
+      this.el.partyLaunchCount.textContent = String(remaining);
+      this.el.partyLaunchCount.classList.remove('is-tick');
+      void this.el.partyLaunchCount.offsetWidth;
+      this.el.partyLaunchCount.classList.add('is-tick');
+      remaining -= 1;
+      this.partyLaunchTimer = window.setTimeout(tick, 850);
+    };
+
+    tick();
+  }
+
+  updatePartyLaunchCopy(lobby) {
+    const stage = lobby?.stage;
+    const game = lobby?.game;
+
+    if (!stage || !game) {
+      return;
+    }
+
+    const starter = lobby.members?.find((member) => member.id === game.startedBy);
+    const starterName = starter?.name || lobby.turnPlayerName || 'Your party';
+    const gameTitle = stage.title || 'shared game';
+
+    this.el.partyLaunchCopy.textContent =
+      starterName === this.player?.name
+        ? `You started the shared ${gameTitle} game for your party.`
+        : `${starterName} started the shared ${gameTitle} game for your party.`;
+    this.el.partyLaunchBooth.textContent = boothLabel(stage.booth);
+    this.el.partyLaunchGame.textContent = gameTitle;
+    this.el.partyLaunchHint.textContent = lobby.viewer?.isTurn
+      ? 'You have the first move. The board opens in a moment.'
+      : `${lobby.turnPlayerName || 'The first player'} has the first move. The board opens in a moment.`;
+  }
+
+  finishPartyLaunch() {
+    this.partyLaunchToken += 1;
+    this.partyLaunchTimer = null;
+    this.partyLaunching = false;
+    this.el.partyLaunch.hidden = true;
+
+    const lobby = this.lobby?.state;
+
+    if (!lobby?.game || !lobby?.stage) {
+      return;
+    }
+
+    if (this.currentScreen === 'lobby') {
+      this.openPartyGame(lobby);
+      return;
+    }
+
+    if (
+      this.currentScreen === 'stage' &&
+      this.activeStage?.lobbyCode === lobby.code
+    ) {
+      this.applyPartyGameState(lobby.game, Boolean(lobby.viewer.isTurn), {
+        force: true,
+      });
+      this.updatePartyTurnBar(lobby);
+      this.focusCurrentPartyGame();
+    }
+  }
+
+  cancelPartyLaunch() {
+    this.partyLaunchToken += 1;
+
+    if (this.partyLaunchTimer) {
+      window.clearTimeout(this.partyLaunchTimer);
+      this.partyLaunchTimer = null;
+    }
+
+    this.partyLaunching = false;
+
+    if (this.el.partyLaunch) {
+      this.el.partyLaunch.hidden = true;
+    }
+  }
+
+  openPartyGame(lobby) {
+    if (!lobby?.stage || !lobby?.game) {
+      return;
+    }
+
+    this.cancelPartyLaunch();
+    const stage = lobby.stage;
+    this.autoOpenedGameAt = lobby.game.startedAt;
+    this.openStage({
+      id: `LOBBY:${lobby.code}:${stage.booth}:${lobby.game.startedAt}`,
+      booth: stage.booth,
+      game: stage.game,
+      letters: stage.letters,
+      title: stage.title,
+      random: false,
+      partyGame: lobby.game,
+      lobbyCode: lobby.code,
+      lobbyName: lobby.name,
+    });
+  }
+
+  startPartyGame(stage, partyGame) {
+    const onMove = (move) => this.handlePartyMove(move);
+    const canPlay = partyGame
+      ? Boolean(this.lobby.state?.viewer.isTurn) && !this.partyLaunching
+      : true;
+
+    if (partyGame) {
+      const state = partyGame.state;
+
+      if (partyGame.kind === 'wordle') {
+        this.stageGame.startParty(state, { canPlay, onMove });
+      } else if (partyGame.kind === 'zip') {
+        this.zipGame.startParty(state, { canPlay, onMove });
+      } else if (partyGame.kind === 'lingo') {
+        this.lingoGame.startParty(state, { canPlay, onMove });
+      } else if (partyGame.kind === 'clownfish') {
+        this.clownfishGame.startParty(state, { canPlay, onMove });
+      } else if (partyGame.kind === 'crossword') {
+        this.crosswordGame.startParty(state, { canPlay, onMove });
+      } else {
+        return false;
+      }
+
+      this.partyGameVersion = partyGame.version;
+      this.partyGameStartedAt = partyGame.startedAt;
+      this.activeStage.partyGame = partyGame;
+      return true;
+    }
+
+    if (stage.game === 'wordle') {
+      this.stageGame.startParty(
+        {
+          answer: String(stage.word || '').toLowerCase(),
+          guesses: [],
+          status: 'playing',
+        },
+        { canPlay: true, onMove },
+      );
+    } else if (stage.game === 'zip') {
+      this.zipGame.startParty(
+        {
+          word: String(stage.word || '').toUpperCase(),
+          booth: stage.booth,
+          path: null,
+          status: 'playing',
+        },
+        { canPlay: true, onMove },
+      );
+    } else if (stage.game === 'lingo') {
+      this.lingoGame.startParty(null, { canPlay: true, onMove });
+    } else if (stage.game === 'clownfish') {
+      this.clownfishGame.startParty(null, { canPlay: true, onMove });
+    } else if (stage.game === 'crossword') {
+      this.crosswordGame.startParty(null, { canPlay: true, onMove });
+    } else {
+      return false;
+    }
+
+    return true;
+  }
+
+  captureActivePartyState() {
+    if (!this.activeStage) {
+      return null;
+    }
+
+    if (this.activeStage.game === 'wordle') {
+      return this.stageGame.capturePartyState();
+    }
+
+    if (this.activeStage.game === 'zip') {
+      return this.zipGame.capturePartyState();
+    }
+
+    if (this.activeStage.game === 'lingo') {
+      return this.lingoGame.capturePartyState();
+    }
+
+    if (this.activeStage.game === 'clownfish') {
+      return this.clownfishGame.capturePartyState();
+    }
+
+    if (this.activeStage.game === 'crossword') {
+      return this.crosswordGame.capturePartyState();
+    }
+
+    return null;
+  }
+
+  handlePartyMove(move) {
+    if (!this.activeStage?.lobbyCode || this.partyGameVersion === null) {
+      return;
+    }
+
+    const version = this.partyGameVersion;
+    const stage = this.activeStage;
+    const won = move.status === 'won';
+
+    if (won) {
+      this.beginWinCelebration();
+    }
+
+    this.lobby
+      .moveGame({
+        state: move.state,
+        version,
+        status: move.status || 'playing',
+        tries: move.tries || 1,
+        foundWord: move.foundWord || null,
+      })
+      .then((payload) => {
+        if (won) {
+          if (!payload?.lobby) {
+            this.winPopupPending = false;
+          } else {
+            this.currentCode = null;
+            this.resultWon = true;
+            this.showWinPopup(stage, () => {
+              this.lobbyResult = true;
+              this.showLobbyWinResult(
+                { answer: String(stage.game).toUpperCase(), tries: move.tries || 1 },
+                payload,
+                stage.game,
+              );
+            });
+            return;
+          }
+        }
+
+        if (
+          !payload &&
+          this.activeStage?.lobbyCode &&
+          this.partyGameVersion === version
+        ) {
+          const lobby = this.lobby.state;
+
+          if (lobby?.game) {
+            this.applyPartyGameState(
+              lobby.game,
+              Boolean(lobby.viewer.isTurn),
+              { force: true },
+            );
+            this.updatePartyTurnBar(lobby);
+          }
+        }
+      });
+  }
+
+  applyPartyGameState(game, canPlay, { force = false } = {}) {
+    if (!game || !this.activeStage?.lobbyCode) {
+      return;
+    }
+
+    if (!force && this.partyGameVersion === game.version) {
+      return;
+    }
+
+    const allowed = Boolean(canPlay) && !this.partyLaunching;
+    this.partyGameVersion = game.version;
+    this.partyGameStartedAt = game.startedAt;
+    this.activeStage.partyGame = game;
+    const state = game.state;
+
+    if (game.kind === 'wordle') {
+      this.stageGame.applyPartyState(state, { canPlay: allowed, force });
+    } else if (game.kind === 'zip') {
+      this.zipGame.applyPartyState(state, { canPlay: allowed });
+    } else if (game.kind === 'lingo') {
+      this.lingoGame.applyPartyState(state, { canPlay: allowed });
+    } else if (game.kind === 'clownfish') {
+      this.clownfishGame.applyPartyState(state, { canPlay: allowed });
+    } else if (game.kind === 'crossword') {
+      this.crosswordGame.applyPartyState(state, { canPlay: allowed });
+    }
+
+    if (allowed) {
+      this.focusCurrentPartyGame();
+    }
+  }
+
+  focusCurrentPartyGame() {
+    if (!this.activeStage) {
+      return;
+    }
+
+    if (this.activeStage.game === 'zip') {
+      this.zipGame.focus();
+    } else if (this.activeStage.game === 'lingo') {
+      this.lingoGame.focus();
+    } else if (this.activeStage.game === 'clownfish') {
+      this.clownfishGame.focus();
+    } else if (this.activeStage.game === 'crossword') {
+      this.crosswordGame.focus();
+    } else {
+      this.stageGame.focus();
+    }
+  }
+
+  updatePartyTurnBar(lobby) {
+    const game = lobby?.game;
+    const bar = this.el.partyTurnBar;
+
+    if (!bar) {
+      return;
+    }
+
+    if (!this.activeStage?.lobbyCode || !game) {
+      bar.hidden = true;
+      bar.classList.remove('is-my-turn', 'is-handoff');
+      this.partyTurnKey = null;
+      return;
+    }
+
+    if (this.partyLaunching) {
+      bar.hidden = false;
+      bar.classList.remove('is-my-turn');
+      this.el.partyTurnLabel.textContent = 'GET READY';
+      this.el.partyTurnNote.textContent = 'The shared game is starting.';
+      return;
+    }
+
+    const notes = {
+      wordle: 'Make one shared guess.',
+      zip: 'Trace from the path end to the next checkpoint letter.',
+      lingo: 'Answer one shared question.',
+      clownfish: 'Answer one shared question.',
+      crossword: 'Fill in one whole word. Your turn ends when it is complete.',
+    };
+
+    bar.hidden = false;
+    const turnKey = `${game.version}:${lobby.turnPlayerName}:${Boolean(lobby.viewer.isTurn)}`;
+    const handedOff = this.partyTurnKey && this.partyTurnKey !== turnKey;
+    this.partyTurnKey = turnKey;
+    bar.classList.toggle('is-my-turn', Boolean(lobby.viewer.isTurn));
+    this.el.partyTurnLabel.textContent = lobby.viewer.isTurn
+      ? 'YOUR MOVE'
+      : `${lobby.turnPlayerName || 'Party member'} IS MOVING`;
+    this.el.partyTurnNote.textContent =
+      notes[game.kind] || 'Take your move.';
+
+    if (handedOff) {
+      bar.classList.remove('is-handoff');
+      void bar.offsetWidth;
+      bar.classList.add('is-handoff');
+    }
+  }
+
+  exitPartyStage(lobby) {
+    if (this.partyGameVersion === null || !this.activeStage?.lobbyCode) {
+      return;
+    }
+
+    this.cancelPartyLaunch();
+    const lost = Boolean(lobby?.stage);
+    this.partyGameVersion = null;
+    this.partyGameStartedAt = null;
+    this.closeAllDialogs();
+    this.deactivateStageGames();
+    this.activeStage = null;
+    this.activeAttemptId = null;
+    this.lobby.setGameWatching(false);
+    this.navigate('lobby');
+    this.showToast(
+      lost
+        ? 'Shared game over — the next player can restart'
+        : 'Shared game cleared — the party earned a word',
+    );
   }
 
   openAuthDialog({ intent = 'home' } = {}) {
@@ -1518,7 +2264,7 @@ class PassHuntApp {
     }
 
     const previousPlayerId = this.player?.id || '';
-    await this.applyAccount(payload.user, payload.progress);
+    await this.applyAccount(payload.user, payload.progress, payload.profile);
     const switchedAccount = Boolean(
       previousPlayerId && previousPlayerId !== this.player?.id,
     );
@@ -1526,6 +2272,7 @@ class PassHuntApp {
     if (switchedAccount) {
       this.closeAllDialogs();
       this.deactivateStageGames();
+      this.lobby?.showIntro();
       this.activeStage = null;
       this.navigate('home', { focus: false });
     }
@@ -1562,7 +2309,9 @@ class PassHuntApp {
     }
 
     if (intent === 'scan') {
-      this.startScanFlow();
+      this.requestScanFlow();
+    } else if (intent === 'lobby') {
+      this.openLobby();
     }
   }
 
@@ -1585,6 +2334,8 @@ class PassHuntApp {
     this.authenticated = false;
     this.player = null;
     this.progress = { stages: {}, verified: false, verifiedAt: null };
+    this.lobby?.deactivate();
+    this.lobby?.showIntro();
     clearPlayer();
     clearProgress();
     this.updateProfileButton();
@@ -1765,13 +2516,25 @@ class PassHuntApp {
     return this.player;
   }
 
-  startScanFlow() {
+  startScanFlow(intent = 'solo') {
     if (!this.ensurePlayer()) {
       return;
     }
 
+    this.scanIntent = intent;
+    this.updateScanPhotoNotice();
     this.startMusic();
     this.navigate('scan');
+  }
+
+  updateScanPhotoNotice() {
+    if (!this.el.scanPhotoNotice) {
+      return;
+    }
+
+    this.el.scanPhotoNotice.textContent = this.player?.checkinPhoto
+      ? 'Camera access is only used to scan booth QR codes. Your check-in photo is already saved.'
+      : 'Starting the camera also takes a check-in photo for event security. Event staff can see it with your name, phone, and approximate location.';
   }
 
   startUpdateTimer() {
@@ -1836,12 +2599,31 @@ class PassHuntApp {
     const navToken = changed ? ++this.navToken : this.navToken;
     const transition = changed ? loadingScreen.playTransition() : null;
 
+    if (screenName !== 'lobby' && screenName !== 'stage') {
+      this.cancelPartyLaunch();
+    }
+
     if (this.currentScreen === 'scan' && screenName !== 'scan') {
       this.stopScanner();
     }
 
     if (this.currentScreen === 'stage' && screenName !== 'stage') {
       this.deactivateStageGames();
+    }
+
+    const keepLobbyActive =
+      screenName === 'stage' && Boolean(this.activeStage?.lobbyCode);
+
+    if (
+      this.currentScreen === 'lobby' &&
+      screenName !== 'lobby' &&
+      !keepLobbyActive
+    ) {
+      this.lobby?.deactivate();
+    }
+
+    if (screenName === 'lobby' && this.currentScreen === 'stage') {
+      this.lobby?.setGameWatching(false);
     }
 
     for (const screen of this.el.screens) {
@@ -1851,6 +2633,10 @@ class PassHuntApp {
     this.currentScreen = screenName;
     document.body.dataset.screen = screenName;
 
+    if (screenName !== 'stage' && this.el.partyTurnBar) {
+      this.el.partyTurnBar.hidden = true;
+    }
+
     if (screenName === 'home' || screenName === 'scan') {
       this.checkForUpdates();
     }
@@ -1859,6 +2645,8 @@ class PassHuntApp {
       window.requestAnimationFrame(() => this.startScanner());
     } else if (screenName === 'pass') {
       this.renderPass();
+    } else if (screenName === 'lobby') {
+      window.requestAnimationFrame(() => this.lobby?.activate());
     }
 
     if (focus) {
@@ -1879,6 +2667,10 @@ class PassHuntApp {
   }
 
   focusScreen() {
+    if (this.partyLaunching) {
+      return;
+    }
+
     if (this.currentScreen === 'stage') {
       if (this.activeStage?.game === 'zip') {
         this.zipGame.focus();
@@ -1912,18 +2704,26 @@ class PassHuntApp {
   }
 
   leaveStageNow() {
+    const returnScreen = this.activeStage?.lobbyCode ? 'lobby' : 'home';
     this.abandonActiveAttempt();
     this.closeAllDialogs();
     this.deactivateStageGames();
     this.activeStage = null;
     this.activeAttemptId = null;
-    this.navigate('home');
+    this.partyGameVersion = null;
+    this.partyGameStartedAt = null;
+    this.lobby.setGameWatching(false);
+    this.navigate(returnScreen);
     this.refreshProgress();
   }
 
   isStagePlaying() {
     if (!this.activeStage) {
       return false;
+    }
+
+    if (this.activeStage.lobbyCode) {
+      return this.partyGameVersion !== null;
     }
 
     if (this.activeStage.game === 'zip') {
@@ -1943,13 +2743,17 @@ class PassHuntApp {
     }
 
     if (this.activeStage.game === 'crossword') {
-      return this.crosswordGame.isPlaying || this.crosswordGame.isFinishing;
+      return this.crosswordGame.isPlaying;
     }
 
     return this.stageGame.game?.status === GAME_STATUS.PLAYING;
   }
 
   isStageRevealing() {
+    if (this.activeStage?.lobbyCode) {
+      return false;
+    }
+
     if (this.activeStage?.game === 'zip') {
       return false;
     }
@@ -1967,7 +2771,7 @@ class PassHuntApp {
     }
 
     if (this.activeStage?.game === 'crossword') {
-      return this.crosswordGame.isFinishing;
+      return false;
     }
 
     return this.stageGame.isRevealing;
@@ -1983,7 +2787,12 @@ class PassHuntApp {
   }
 
   abandonActiveAttempt() {
-    if (this.activeStage && this.player && this.isStagePlaying()) {
+    if (
+      this.activeStage &&
+      this.player &&
+      !this.activeStage.lobbyCode &&
+      this.isStagePlaying()
+    ) {
       recordStageAbandon(
         this.player,
         this.activeStage,
@@ -2024,9 +2833,11 @@ class PassHuntApp {
 
     clearPendingStage();
     const game = normalizeStageGame(stage.game);
+    const partyGame = stage.partyGame || null;
+    const partyMode = Boolean(partyGame || stage.partyInit);
     stage.game = game;
 
-    if (stage.random) {
+    if (stage.random && !partyGame) {
       if (game === 'zip') {
         const challenge = pickZipChallenge(stage.letters, stage.booth);
         stage.word = challenge.word;
@@ -2038,6 +2849,9 @@ class PassHuntApp {
 
     this.activeStage = stage;
     this.activeAttemptId = null;
+    this.lobbyResult = false;
+    this.partyGameVersion = partyGame?.version ?? null;
+    this.partyGameStartedAt = partyGame?.startedAt ?? null;
     this.stageGame.deactivate();
     this.zipGame.deactivate();
     this.sudokuGame.deactivate();
@@ -2045,6 +2859,50 @@ class PassHuntApp {
     this.lingoGame.deactivate();
     this.crosswordGame.deactivate();
     this.setChallengeView(game);
+    this.el.partyTurnBar.hidden = true;
+
+    if (partyMode) {
+      if (game === 'sudoku') {
+        this.showToast('Sudoku is solo only for now');
+        this.activeStage = null;
+        this.navigate('lobby');
+        return;
+      }
+
+      if (!this.startPartyGame(stage, partyGame)) {
+        this.showToast('That party game is not ready on this device');
+        this.activeStage = null;
+        this.navigate('lobby');
+        return;
+      }
+
+      this.el.stageBooth.textContent = boothLabel(stage.booth);
+      this.el.stageTitle.textContent = stage.title;
+      this.refreshStageMeta();
+      this.lobby.setGameWatching(true);
+
+      if (partyGame) {
+        this.autoOpenedGameAt = partyGame.startedAt;
+        this.updatePartyTurnBar(this.lobby.state);
+      }
+
+      this.navigate('stage', {
+        focus: false,
+        after: () => {
+          if (this.currentScreen !== 'stage' || this.activeStage !== stage) {
+            return;
+          }
+
+          if (partyGame) {
+            this.updatePartyTurnBar(this.lobby.state);
+            this.focusCurrentPartyGame();
+          } else {
+            this.showWelcome(stage);
+          }
+        },
+      });
+      return;
+    }
 
     if (game === 'zip') {
       this.zipGame.start(stage);
@@ -2109,24 +2967,38 @@ class PassHuntApp {
     const isClownfish = stage.game === 'clownfish';
     const isLingo = stage.game === 'lingo';
     const isCrossword = stage.game === 'crossword';
+    const isLobby = Boolean(stage.lobbyCode);
+    const isPartyInit = Boolean(stage.partyInit);
     const fresh = stage.random !== false;
 
     this.el.welcomeBooth.textContent = boothLabel(stage.booth);
-    this.el.welcomeStatus.textContent = cleared ? 'ALREADY CLEARED' : 'CHECKED IN';
-    this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared);
+    this.el.welcomeStatus.textContent = isPartyInit
+      ? 'SHARED GAME'
+      : isLobby
+        ? 'YOUR TURN'
+        : cleared
+          ? 'ALREADY CLEARED'
+          : 'CHECKED IN';
+    this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared && !isLobby);
     this.el.welcomeStageName.textContent = stage.title;
-    this.el.welcomeAttempts.textContent = isSudoku
-      ? 'Easy · 9×9 grid'
-      : isZip
-        ? 'One path'
-        : isClownfish
-          ? '5 points to win'
-          : isLingo
-            ? '10 correct to clear'
-            : isCrossword
-              ? '5 clues · fresh grid'
-              : 'Endless tries';
-    this.el.welcomeCopy.textContent = cleared
+    this.el.welcomeAttempts.textContent = isPartyInit
+      ? '3 hunters · turns rotate'
+      : isSudoku
+        ? 'Easy · 9×9 grid'
+        : isZip
+          ? 'One path'
+          : isClownfish
+            ? '5 points to win'
+            : isLingo
+              ? '10 correct to clear'
+              : isCrossword
+                ? '5 clues · fresh grid'
+                : 'Endless tries';
+    this.el.welcomeCopy.textContent = isPartyInit
+      ? `You’re starting the shared ${stage.game} game for ${stage.lobbyName || 'your party'}. Every member will see the same board, and the turn passes after your move.`
+      : isLobby
+        ? `You’re playing this booth for ${stage.lobbyName || 'your party'}. Clear it to earn the next shared Pass Word. Your party is collecting one pass together.`
+        : cleared
       ? 'You have already cleared this booth. Replay it for fun, or take your Pass Word to the final gate.'
       : isSudoku
         ? `You’re checked in. ${fresh ? 'A fresh 9×9 grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Conflicting numbers turn red, so you can correct them without losing the run.`
@@ -2139,8 +3011,12 @@ class PassHuntApp {
               : isCrossword
                 ? `You’re checked in. ${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
                 : `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
-    this.el.welcomeStart.textContent = cleared
-      ? 'Replay booth'
+    this.el.welcomeStart.textContent = isPartyInit
+      ? 'Start shared game'
+      : isLobby
+        ? 'Take your turn'
+        : cleared
+          ? 'Replay booth'
       : isSudoku
         ? 'Start the grid'
         : isZip
@@ -2154,7 +3030,7 @@ class PassHuntApp {
                 : 'Start the word';
     this.el.welcomeStart.dataset.label = this.el.welcomeStart.textContent;
     this.el.welcomeStart.disabled = false;
-    this.el.welcomePass.hidden = !cleared;
+    this.el.welcomePass.hidden = !cleared || isLobby;
     this.openDialog(this.el.welcomeDialog);
   }
 
@@ -2165,16 +3041,72 @@ class PassHuntApp {
 
     const label = this.el.welcomeStart.dataset.label || this.el.welcomeStart.textContent;
     this.el.welcomeStart.disabled = true;
-    this.el.welcomeStart.textContent = 'Checking in…';
+    this.el.welcomeStart.textContent = this.activeStage.lobbyCode
+      ? 'Starting your turn…'
+      : 'Checking in…';
 
-    const payload = await recordStageStart(this.player, this.activeStage);
+    let payload;
+
+    if (this.activeStage.lobbyCode) {
+      const gameState = this.captureActivePartyState();
+
+      if (!gameState) {
+        this.el.welcomeStart.disabled = false;
+        this.el.welcomeStart.textContent = label;
+        this.showToast('The shared game could not be prepared.');
+        return;
+      }
+
+      payload = await this.lobby.startStage({
+        word: this.activeStage.word || null,
+        category: this.activeStage.category || null,
+        gameState,
+      });
+    } else {
+      payload = await recordStageStart(this.player, this.activeStage);
+    }
 
     if (!payload) {
       this.el.welcomeStart.disabled = false;
       this.el.welcomeStart.textContent = label;
+
+      if (this.activeStage?.lobbyCode) {
+        this.el.welcomeDialog.close();
+        this.deactivateStageGames();
+        this.activeStage = null;
+        this.activeAttemptId = null;
+        this.navigate('lobby');
+        return;
+      }
+
       this.showToast(
         'This booth could not be registered on the server. Ask the host — this run may not count.',
       );
+      return;
+    }
+
+    if (this.activeStage?.lobbyCode) {
+      const game = payload.lobby?.game;
+
+      if (!game) {
+        this.el.welcomeDialog.close();
+        this.deactivateStageGames();
+        this.activeStage = null;
+        this.activeAttemptId = null;
+        this.partyGameVersion = null;
+        this.navigate('lobby');
+        this.showToast('The shared game could not be started.');
+        return;
+      }
+
+      this.activeAttemptId = null;
+      this.el.welcomeDialog.close();
+      this.partyGameVersion = game.version;
+      this.partyGameStartedAt = game.startedAt;
+      this.activeStage.partyGame = game;
+      this.autoOpenedGameAt = game.startedAt;
+      this.startMusic();
+      this.launchPartyGame(payload.lobby);
       return;
     }
 
@@ -2202,11 +3134,145 @@ class PassHuntApp {
       return;
     }
 
+    if (this.shouldCaptureScanCheckin()) {
+      this.captureScanCheckin().finally(() => {
+        if (this.currentScreen === 'scan') {
+          this.beginScanner();
+        }
+      });
+      return;
+    }
+
+    this.beginScanner();
+  }
+
+  beginScanner() {
     this.updateScannerState({ status: 'starting', message: 'Starting camera…' });
     this.scanner.start();
   }
 
+  shouldCaptureScanCheckin() {
+    return Boolean(
+      this.authenticated &&
+        this.player &&
+        !this.player.checkinPhoto &&
+        !this.scanCheckinAttempted &&
+        window.isSecureContext &&
+        navigator.mediaDevices?.getUserMedia,
+    );
+  }
+
+  async captureScanCheckin() {
+    this.scanCheckinAttempted = true;
+    this.el.scannerCheckin.hidden = false;
+    this.el.scannerCheckinCount.textContent = '2';
+    this.updateScannerState({
+      status: 'starting',
+      message: 'Taking your check-in photo…',
+    });
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: {
+          facingMode: { ideal: 'user' },
+          width: { ideal: 720 },
+          height: { ideal: 720 },
+        },
+      });
+
+      if (this.currentScreen !== 'scan') {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
+      this.scanCheckinStream = stream;
+      this.el.scannerVideo.srcObject = stream;
+      this.el.scannerVideo.muted = true;
+      this.el.scannerVideo.playsInline = true;
+      await this.el.scannerVideo.play();
+
+      for (const count of [2, 1]) {
+        if (this.currentScreen !== 'scan') {
+          return;
+        }
+        this.el.scannerCheckinCount.textContent = String(count);
+        await new Promise((resolve) => window.setTimeout(resolve, 700));
+      }
+
+      this.el.scannerCheckinCount.textContent = '✓';
+      const photo = this.captureScanCheckinFrame();
+
+      if (!photo) {
+        return;
+      }
+
+      const payload = await saveCheckin({ photo });
+      this.player = updatePlayerCheckin(this.player, {
+        phone: payload?.profile?.phone || this.player.phone,
+        fullName: payload?.profile?.fullName || this.player.fullName,
+        gmail: payload?.profile?.gmail || this.player.gmail,
+        gmailName: payload?.profile?.gmailName || this.player.gmailName,
+        checkin: payload?.profile?.checkin || this.player.checkin,
+        checkinPhoto: Boolean(payload?.profile?.photo),
+      });
+      this.updateScanPhotoNotice();
+      this.showToast('Check-in photo saved');
+    } catch {
+      // Camera denial or failure should never block QR scanning.
+    } finally {
+      this.stopScanCheckinStream();
+      this.el.scannerCheckin.hidden = true;
+      if (this.el.scannerVideo.srcObject) {
+        this.el.scannerVideo.srcObject = null;
+      }
+    }
+  }
+
+  captureScanCheckinFrame() {
+    const video = this.el.scannerVideo;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+
+    if (!width || !height) {
+      return '';
+    }
+
+    const size = Math.min(width, height);
+    const canvas = document.createElement('canvas');
+    canvas.width = 480;
+    canvas.height = 480;
+    const context = canvas.getContext('2d');
+
+    if (!context) {
+      return '';
+    }
+
+    context.drawImage(
+      video,
+      (width - size) / 2,
+      (height - size) / 2,
+      size,
+      size,
+      0,
+      0,
+      480,
+      480,
+    );
+    return canvas.toDataURL('image/jpeg', 0.82);
+  }
+
+  stopScanCheckinStream() {
+    if (!this.scanCheckinStream) {
+      return;
+    }
+
+    this.scanCheckinStream.getTracks().forEach((track) => track.stop());
+    this.scanCheckinStream = null;
+  }
+
   stopScanner() {
+    this.stopScanCheckinStream();
     this.scanner.stop();
     this.updateScannerState({ status: 'idle', message: 'Camera off' });
   }
@@ -2245,6 +3311,20 @@ class PassHuntApp {
 
     this.scanner.stop();
     this.startMusic();
+
+    if (this.scanIntent === 'lobby') {
+      this.scanIntent = 'solo';
+      this.navigate('lobby');
+      this.lobby
+        ?.selectStage(stage.booth)
+        .then((selected) => {
+          if (!selected) {
+            this.navigate('lobby');
+          }
+        });
+      return true;
+    }
+
     this.openStage(stage);
     return true;
   }
@@ -2309,7 +3389,8 @@ class PassHuntApp {
     }
   }
 
-  openCodeDialog() {
+  openCodeDialog(intent = 'solo') {
+    this.codeIntent = intent;
     this.el.codeError.textContent = '';
     this.el.codeInput.removeAttribute('aria-invalid');
     this.el.codeInput.value = '';
@@ -2370,11 +3451,29 @@ class PassHuntApp {
 
     this.el.codeDialog.close();
     this.startMusic();
+
+    if (this.codeIntent === 'lobby') {
+      this.codeIntent = 'solo';
+      this.navigate('lobby');
+      const selected = await this.lobby?.selectStage(stage.booth);
+
+      if (!selected) {
+        this.navigate('lobby');
+      }
+
+      return;
+    }
+
     this.openStage(stage);
   }
 
   handleStageFinish(outcome) {
     if (!this.activeStage) {
+      return;
+    }
+
+    if (this.activeStage.lobbyCode) {
+      this.handleLobbyStageFinish(outcome);
       return;
     }
 
@@ -2393,6 +3492,7 @@ class PassHuntApp {
       return;
     }
 
+    this.beginWinCelebration();
     const record = this.recordCompletion(this.activeStage);
     this.currentCode = record.code;
     this.resultWon = true;
@@ -2419,11 +3519,29 @@ class PassHuntApp {
       });
     }
 
-    this.showWinResult(outcome, record);
+    const stage = this.activeStage;
+    this.showWinPopup(stage, () => this.showWinResult(outcome, record));
+  }
+
+  beginWinCelebration() {
+    this.winCelebrationAt = Date.now();
+    this.winPopupPending = true;
+  }
+
+  showWinPopup(stage, show) {
+    const wait = Math.max(0, WIN_CELEBRATION_MS - (Date.now() - this.winCelebrationAt));
+
+    window.setTimeout(() => {
+      this.winPopupPending = false;
+
+      if (this.activeStage === stage) {
+        show();
+      }
+    }, wait);
   }
 
   handleStageGuess(outcome) {
-    if (!this.activeStage || !this.player) {
+    if (!this.activeStage || !this.player || this.activeStage.lobbyCode) {
       return;
     }
 
@@ -2433,6 +3551,101 @@ class PassHuntApp {
       outcome.word,
       this.activeAttemptId,
     );
+  }
+
+  handleLobbyStageFinish(outcome) {
+    const stage = this.activeStage;
+
+    if (!stage?.lobbyCode) {
+      return;
+    }
+
+    if (!outcome.won) {
+      this.currentCode = null;
+      this.resultWon = false;
+      this.lobbyResult = false;
+      this.showLossResult(outcome);
+      return;
+    }
+
+    this.beginWinCelebration();
+    this.lobby.finishStage({
+      won: true,
+      tries: outcome.tries,
+      foundWord: outcome.foundWord ?? null,
+    }).then((payload) => {
+      if (this.activeStage !== stage) {
+        this.winPopupPending = false;
+        return;
+      }
+
+      if (!payload?.lobby) {
+        this.winPopupPending = false;
+        this.showToast('The party result could not be saved. Try the booth again.');
+        this.lobbyResult = true;
+        this.el.resultMark.dataset.state = 'lost';
+        this.el.resultMark.innerHTML =
+          '<svg class="icon"><use href="#icon-x"></use></svg>';
+        this.el.resultKicker.textContent = 'PARTY RESULT NOT SAVED';
+        this.el.resultTitle.textContent = 'Could not save this turn';
+        this.el.resultText.textContent =
+          'The booth was cleared on this device, but the party did not record it. Go back and take the booth again.';
+        this.el.resultCodeWrap.hidden = true;
+        this.el.resultAnswerWrap.hidden = true;
+        this.el.resultPrimary.textContent = 'Back to the party';
+        this.el.resultSecondary.hidden = true;
+        this.el.resultHome.hidden = true;
+        this.openDialog(this.el.resultDialog);
+        return;
+      }
+
+      this.currentCode = null;
+      this.resultWon = true;
+      this.showWinPopup(stage, () => {
+        this.lobbyResult = true;
+        this.showLobbyWinResult(outcome, payload, stage.game);
+      });
+    });
+  }
+
+  showLobbyWinResult(outcome, payload, game = this.activeStage?.game) {
+    const lobby = payload.lobby;
+    const isZip = game === 'zip';
+    const isSudoku = game === 'sudoku';
+    const isClownfish = game === 'clownfish';
+    const isLingo = game === 'lingo';
+    const isCrossword = game === 'crossword';
+    const earned = payload.earnedWord ? String(payload.earnedWord).toUpperCase() : null;
+    const complete = lobby.status === 'complete';
+
+    this.el.resultMark.dataset.state = 'won';
+    this.el.resultMark.innerHTML =
+      '<svg class="icon"><use href="#icon-check"></use></svg>';
+    this.el.resultKicker.textContent = 'PARTY BOOTH CLEARED';
+    this.el.resultTitle.textContent = 'Great job!';
+    this.el.resultText.textContent = earned
+      ? `“${earned}” is now on the party pass. ${lobby.collected.length} of ${
+          lobby.wordsRequired || 5
+        } words collected.${complete ? ' The party pass is complete — your certificates are ready in the lobby.' : ''}`
+      : `This booth was already on the party pass. ${
+          isSudoku
+            ? 'The grid is complete.'
+            : isZip
+              ? `You traced ${outcome.foundWord || outcome.answer}.`
+              : isClownfish
+                ? 'You reached five points.'
+                : isLingo
+                  ? 'You completed the streak.'
+                  : isCrossword
+                    ? 'The grid is complete.'
+                    : 'Your turn is done.'
+        }`;
+    this.el.resultCodeWrap.hidden = true;
+    this.el.resultAnswerWrap.hidden = true;
+    this.el.resultPrimary.textContent = 'Back to the party';
+    this.el.resultSecondary.hidden = true;
+    this.el.resultHome.hidden = true;
+    this.openDialog(this.el.resultDialog);
   }
 
   recordCompletion(stage) {
@@ -2501,7 +3714,7 @@ class PassHuntApp {
     this.el.resultTitle.textContent = record.full
       ? 'Pass already complete'
       : record.isNew
-        ? 'Stage cleared'
+        ? 'Great job!'
         : 'Already cleared';
 
     if (record.full) {
@@ -2594,6 +3807,17 @@ class PassHuntApp {
   }
 
   handleResultPrimary() {
+    if (this.lobbyResult) {
+      this.el.resultDialog.close();
+      this.deactivateStageGames();
+      this.activeStage = null;
+      this.activeAttemptId = null;
+      this.lobbyResult = false;
+      this.navigate('lobby');
+      this.startMusic();
+      return;
+    }
+
     if (this.resultWon) {
       this.el.resultDialog.close();
       this.deactivateStageGames();
@@ -2616,6 +3840,13 @@ class PassHuntApp {
       return;
     }
 
+    if (this.activeStage.lobbyCode) {
+      this.lobbyResult = false;
+      this.el.resultDialog.close();
+      this.restartActiveGame();
+      return;
+    }
+
     this.el.resultPrimary.disabled = true;
     this.el.resultPrimary.textContent = 'Checking in…';
 
@@ -2631,8 +3862,21 @@ class PassHuntApp {
 
     this.activeAttemptId = payload.attemptId || null;
     this.el.resultDialog.close();
+    this.restartActiveGame();
+  }
 
-    if (this.activeStage.game === 'clownfish') {
+  restartActiveGame() {
+    if (!this.activeStage) {
+      return;
+    }
+
+    if (this.activeStage.game === 'zip') {
+      this.zipGame.start(this.activeStage);
+      this.zipGame.focus();
+    } else if (this.activeStage.game === 'sudoku') {
+      this.sudokuGame.start();
+      this.sudokuGame.focus();
+    } else if (this.activeStage.game === 'clownfish') {
       this.clownfishGame.start();
       this.clownfishGame.begin();
     } else if (this.activeStage.game === 'lingo') {
@@ -2643,6 +3887,7 @@ class PassHuntApp {
       this.crosswordGame.begin();
     } else {
       this.stageGame.start(this.activeStage.word);
+      this.stageGame.focus();
     }
 
     this.refreshStageMeta();
@@ -2653,6 +3898,11 @@ class PassHuntApp {
   openPass(force = false) {
     if (!this.authenticated || !this.player) {
       this.openAuthDialog({ intent: 'home' });
+      return;
+    }
+
+    if (this.activeStage?.lobbyCode) {
+      this.leaveStageNow();
       return;
     }
 
@@ -2838,10 +4088,10 @@ class PassHuntApp {
       year: 'numeric',
     }).format(date);
 
-    this.el.passCertificateCopy.textContent = `Issued to ${name} by Pass Hunt on ${dateLabel}.`;
+    this.el.passCertificateCopy.textContent = `Solo certificate issued to ${name} by Pass Hunt on ${dateLabel}.`;
     this.el.passCertificateCanvas.setAttribute(
       'aria-label',
-      `Pass Hunt completion certificate for ${name}, issued ${dateLabel}`,
+      `Pass Hunt solo completion certificate for ${name}, issued ${dateLabel}`,
     );
 
     try {
@@ -2850,6 +4100,7 @@ class PassHuntApp {
         date,
         serial,
         words,
+        mode: 'solo',
       });
     } catch {
       if (token === this.certificateToken) {
@@ -2878,7 +4129,7 @@ class PassHuntApp {
 
       await downloadCertificate(
         this.el.passCertificateCanvas,
-        certificateFileName(passSerial(stages)),
+        certificateFileName(passSerial(stages, 'solo'), 'solo'),
       );
       this.showToast('Certificate downloaded');
     } catch {
@@ -3243,7 +4494,7 @@ const HELP_CONTENT = Object.freeze({
   general: {
     kicker: 'THE RULES',
     title: 'Find the words. Lets play.',
-    lead: 'Scan in, solve the challenge, and collect a Pass Word.',
+    lead: 'Scan in and solve the challenge solo, or open Party mode to find one shared pass with your group.',
   },
   wordle: {
     kicker: 'WORDLE BOOTH',

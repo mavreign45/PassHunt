@@ -5,6 +5,67 @@ let client = null;
 let initResult = null;
 let initPromise = null;
 
+// Supabase uses the Web Locks API for token refresh. Its built-in immediate
+// `ifAvailable` path throws when another tab briefly owns the lock, which
+// surfaces as an unhandled rejection. This lock keeps cross-tab safety where
+// available but simply skips an immediate refresh when another tab owns it.
+export function createAuthLock() {
+  let tabQueue = Promise.resolve();
+
+  const queueInTab = (fn) => {
+    const run = tabQueue.then(() => fn());
+    tabQueue = run.catch(() => {});
+    return run;
+  };
+
+  return async (name, acquireTimeout, fn) => {
+    const lockManager = globalThis.navigator?.locks;
+
+    if (lockManager?.request) {
+      if (acquireTimeout === 0) {
+        try {
+          return await lockManager.request(
+            name,
+            { mode: 'exclusive', ifAvailable: true },
+            async (lock) => (lock ? fn() : undefined),
+          );
+        } catch {
+          // Another tab owns the lock or the browser refused the request.
+          // Skipping this tick is safe; the next refresh tick retries.
+          return undefined;
+        }
+      }
+
+      if (acquireTimeout < 0) {
+        return lockManager.request(name, { mode: 'exclusive' }, () => fn());
+      }
+
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), acquireTimeout);
+
+      try {
+        return await lockManager.request(
+          name,
+          { mode: 'exclusive', signal: controller.signal },
+          () => fn(),
+        );
+      } catch (error) {
+        if (controller.signal.aborted) {
+          const timeout = new Error(`Timed out acquiring auth lock "${name}".`);
+          timeout.isAcquireTimeout = true;
+          throw timeout;
+        }
+
+        throw error;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    }
+
+    return queueInTab(fn);
+  };
+}
+
 async function loadConfig() {
   if (!configPromise) {
     configPromise = fetch('/api/config', {
@@ -75,6 +136,7 @@ export async function initializeSupabase() {
           autoRefreshToken: true,
           detectSessionInUrl: true,
           flowType: 'pkce',
+          lock: createAuthLock(),
         },
       });
 

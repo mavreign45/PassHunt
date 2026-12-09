@@ -1,9 +1,9 @@
 # Pass Hunt
 
 An explorace-style booth hunt. Scan a booth QR, solve a fresh Wordle, Word Zip, or 9×9
-Sudoku challenge, collect one word of your personal Pass sentence, and present the true pass
-at the final gate. A host dashboard tracks players, checkpoint results, answers, and
-collected Pass Words from one small Node server.
+Sudoku challenge, and collect one word of your Pass sentence. Play solo with a personal pass,
+or form a turn-based party and find one shared pass together. A host dashboard tracks players,
+checkpoint results, answers, parties, and collected Pass Words from one small Node server.
 
 Pass Hunt uses vanilla JavaScript and CSS in the browser, plus a Node server backed by
 **Supabase** for PostgreSQL storage and **Supabase Auth** for player accounts. There is no
@@ -114,7 +114,9 @@ from player Supabase accounts.
 | `HOST_USER` | `admin` | Host dashboard username |
 | `HOST_PASSWORD` | required | Host dashboard password; at least 10 characters in production |
 | `COOKIE_SECURE` | auto | Override host-cookie Secure mode; use `false` only on plain HTTP |
-| `HOST_COOKIE_SECRET` | Worker only | Random secret used to sign Cloudflare host cookies |
+| `HOST_COOKIE_SECRET` | Worker, optional Node | Random secret used to sign Cloudflare host cookies and certificate download links; Node falls back to `HOST_PASSWORD` |
+| `PERSIST_DEBOUNCE_MS` | `200` | Coalesce in-memory mutations into one Supabase write per window |
+| `PLAYER_AUTH_CACHE_MS` | `300000` | Cache validated player tokens for five minutes |
 
 The server loads `.env` from the project root. Non-empty values already present in the
 environment take precedence, so cPanel/Passenger settings override `.env`; empty environment
@@ -231,6 +233,45 @@ free unlimited static requests, change it to a route list such as
 `["/api/*", "/health", "/host", "/host/*"]`, accepting that static assets will be
 served without the Node/Worker security headers.
 
+## Capacity and performance
+
+The Node server is designed for an intermediate event of **100+ simultaneous players** on a
+single process.
+
+- **One process, asynchronous I/O.** The event store is held in memory and is authoritative
+  while the server runs. Do not use Node cluster workers or multiple Passenger processes for
+  the same event: each process would have its own copy of the state and overwrite the others
+  in Supabase.
+- **Coalesced persistence.** Stage guesses and other mutations do not wait for Supabase.
+  Writes are merged into one snapshot every `PERSIST_DEBOUNCE_MS` (200 ms by default), with a
+  serialized retry loop if Supabase is temporarily unavailable. The graceful shutdown path
+  flushes the latest snapshot.
+- **Bounded auth work.** Valid player tokens are cached for five minutes. Cache misses pass
+  through a concurrency limiter, so a burst of 100 players at the start of an event does not
+  open 100 simultaneous Supabase auth requests.
+- **Efficient party sync.** Lobby polls are jittered, back off on failures, pause while the
+  page is hidden, and use `204 Not Modified` responses when nothing changed. A player who is
+  playing a stage does not poll the lobby.
+- **HTTP tuning.** The server reuses keep-alive sockets, limits idle/slow requests, caps
+  connections, and serves static ETag revalidation with a one-day cache for `assets/`.
+
+For monitoring, `/health` reports database reachability and the last persistence state.
+`/api/host/diagnostics` adds the save mode, debounce window, whether a save is pending or in
+flight, the last save time, and the app-state size.
+
+The Cloudflare Worker backend uses a half-second isolate-level read cache with concurrent
+miss deduplication. In local Worker tests with a one-second cache, state-reading requests
+improved from roughly 7 req/s without the cache to roughly 180–230 req/s, including repeated
+cache expiries. The Worker is stateless across isolates, so a write on another isolate can be
+up to half a second stale; party polling already operates on a 1.2-second cadence.
+
+For a 100-player event, the Node server is still the simplest capacity guarantee. A Worker
+deployment is viable for party polling with the read cache on a paid Workers plan, but budget
+the request volume: 100 players polling every 2.5 seconds is about 40 requests per second,
+or 144,000 requests per hour. The Workers Free 100k/day allowance will not cover that. If
+Cloudflare is required at larger scale, move party state to a Durable Object or separate
+indexed tables instead of the single `app_state` document.
+
 ## Check what storage the running app is using
 
 1. Open `/health`. A healthy Supabase deployment returns:
@@ -267,11 +308,25 @@ For phone camera scanning at a real event, serve the app through HTTPS with a tr
 certificate or a trusted HTTPS tunnel/reverse proxy. Open the host page from the same
 public/LAN URL that players will use so generated QR links point to the right origin.
 
+The scan screen shows a visible notice that starting the camera also takes a check-in photo
+for event security. The first time a player starts the QR camera, the app briefly uses the
+front camera with an inline 2-second countdown, stores the photo, then switches to the rear
+camera for QR scanning. No extra modal is used. Uploading a QR image or entering a manual
+code does not take a photo. Photos are visible to the authenticated host and are stored in
+the event state.
+
 ## The player flow
 
-1. **Check-in** — sign in with Google, or create/log in with email and password. The account
-   name appears on the host dashboard.
-2. **Scan** — use the camera, upload a booth QR image, or enter a manual code.
+Players can choose either mode from the home screen. **Play solo** keeps the original
+personal five-word pass. **Party mode** builds one shared pass for a group. Solo progress and
+party progress are separate, and a signed-in player can use both modes during the event.
+
+1. **Check-in** — sign in with Google, or create/log in with email and password. Players can
+   add their real full name, Gmail address, Gmail display name, phone number, and optional
+   browser location from **Event check-in**. The account name, contact details, IP address,
+   approximate location, last login, and check-in photo appear on the host dashboard.
+2. **Scan** — use the camera, upload a booth QR image, or enter a manual code. Using the
+   camera also takes the disclosed check-in photo described above.
 3. **Welcome** — the app checks you in and explains the challenge.
 4. **Stage** — solve the challenge. Every run gets a fresh random word or Sudoku grid.
 5. **Pass Word** — the first time you clear a booth, one word of your personal five-word
@@ -279,10 +334,52 @@ public/LAN URL that players will use so generated QR links point to the right or
    Pass Word.
 6. **Pass** — after collecting all five Pass Words, write the sentence on the pass screen.
    Word order and punctuation do not matter; the app checks that the words are correct.
+   Solo certificates are labelled `SOLO PASS`, use a `PH-S-` serial, and download as
+   `Pass-Hunt-Solo-Certificate-…png`. Party certificates are separate and are shown in the
+   party lobby.
 
 Each player account gets a five-word Pass sentence stored in `profiles.pass_phrase` so it
 follows the player to another signed-in device. Local progress is merged with the account’s
 server-recorded clears after sign-in.
+
+## Party mode
+
+Party mode lets a group play one hunt together instead of collecting separate personal pass
+sentences.
+
+1. **Create or join** — the leader creates a party and shares its six-character code. Up to
+   three signed-in players can join. A player can be in one party at a time.
+2. **Choose a booth** — the leader or the player whose turn it is scans the booth QR, uploads a
+   QR image, or enters the booth code. The server resolves the registered booth and selects
+   its game for the party.
+3. **Play the same board together** — the turn player opens the booth, which creates one shared
+   game state for the party. Every device shows the same Wordle board, ZIP path, Lingo question,
+   Clownfish question, or crossword grid. A move passes the turn to the next member:
+   one Wordle guess, one ZIP segment to the next checkpoint, one Lingo or Clownfish answer, or
+   one crossword letter. On Word Zip, a turn continues from the path end until the next
+   checkpoint letter is reached; releasing the pointer passes the turn, and the next player
+   can undo and reroute. When the party clears the booth, it earns one shared Pass Word and
+   the turn rotates to the next member. The leader or the current turn player can pass a turn
+   if a player is stuck. When a shared game starts, every member sees a three-second
+   `GET READY` card showing who started the game, the booth, the game name, and who moves
+   first before the shared board opens.
+4. **One party pass** — the lobby gets its own five-word sentence when it is created. The five
+   words are awarded in order as the group clears five distinct booths. Pass words are never
+   credited to an individual player’s personal pass.
+5. **Certificates together** — when the fifth word is earned, the lobby completes. Every
+   member’s device renders its own **party certificate** with that member’s name, the party
+   name and code, the same five party words, the same `PH-P-` serial, and the same completion
+   date. Party certificates are visually labelled `PARTY PASS` and download as
+   `Pass-Hunt-Party-Certificate-…png`.
+
+Sudoku remains a solo-only game for now. If a party selects a Sudoku booth, the app returns
+to the lobby so the turn player can pass the turn or choose another booth.
+
+The leader can close the party; the next member is promoted automatically if the leader
+leaves. Lobby state is polled every 2.5 seconds while the party screen is open, and every
+1.2 seconds while a shared game is in progress, so all devices follow moves and collected
+words without a persistent socket. Party data lives in the same `app_state` document as solo
+attempts.
 
 ## Personal settings
 
@@ -321,6 +418,8 @@ the current theme and appearance settings.
 - Every run gets a fresh random Zip word for that booth and player.
 - The target word can be any valid word from the game’s Zip vocabulary, and a valid anagram
   using the checkpoint letters is also accepted when recognized.
+- Dragging is sampled along the pointer path, so a fast swipe cannot skip cells. Highlights
+  apply immediately and the rounded Zip line follows the finger with a live leading segment.
 
 ### Sudoku booth
 
@@ -335,7 +434,8 @@ the current theme and appearance settings.
 ## Pass Words and the final sentence
 
 Each player receives a unique five-word grammatical sentence generated at check-in. Its
-words are the Pass Words awarded for cleared booths.
+words are the Pass Words awarded for cleared booths. Party lobbies use a separate sentence
+generated for the lobby, so every party has one shared password to find together.
 
 - The first five **distinct** booths cleared award the five words.
 - Clearing a sixth or later booth counts on the leaderboard but does not add a sixth Pass
@@ -376,11 +476,28 @@ each word attempt, plus Sudoku clears, mistakes, and completion time.
 The dashboard includes:
 
 - Overall pass progress (out of five words), collected Pass Words, and booth clears.
+- **Everyone / Solo / Party** filters for leaderboard and player views.
+- **Players & check-ins** cards with display name, real full name, Gmail address, Gmail
+  display name, phone, IP address, approximate location with a Google Maps link, last login,
+  login count, check-in photo, solo/party badges, and risk flags.
+- **Parties & certificates** cards for live parties and completed party passes.
+- Certificate download for completed solo passes and for each member of a completed party.
+- A **Generate download QR** action that creates a signed `/certificate.html#…` link;
+  scanning it on another device opens and downloads the certificate there. Certificate links
+  are signed by the server and rejected if modified.
+- Customizable widget layout: **Customize** enables drag-to-reorder plus width and height
+  controls, saved per host browser.
+- A standalone <http://localhost:8000/leaderboard> page with the same host session, live
+  refresh, and Solo/Party views.
 - Checkpoint results and leaderboards.
 - Latest answers, Zip completions, and Sudoku grid clears.
 - Pass-ready status.
-- Auto-refresh and a manual refresh button.
+- Two-second live refresh and a manual refresh button.
 - A storage badge showing `SUPABASE`, `SAVE ERROR`, or `NO STORAGE`.
+- Risk scoring from recent stage starts, recent guesses, instant clears, and total volume.
+  Hosts can **Block / log out** a player; blocked accounts receive `403` responses and are
+  shown as blocked in the dashboard. The **Auto-block risk ≥ 8** setting acts while the host
+  dashboard is open.
 
 ## QR and manual code formats
 
@@ -408,7 +525,7 @@ W2-Z-SLATE
 The pass encodes the collected Pass Words:
 
 ```text
-PASSHUNT:PASS:PH-XXXXXX:W1-word.W2-word...
+PASSHUNT:PASS:PH-S-XXXXXX:W1-word.W2-word...
 ```
 
 ## Data and reset
@@ -417,7 +534,14 @@ Supabase stores player accounts in `auth.users` (managed by Supabase Auth) and a
 data in two tables:
 
 - `profiles` — player ID, display name, email, provider, avatar, Pass phrase, timestamps.
-- `app_state` — event players, booths, attempts, guesses, and codes as one JSONB document.
+- `app_state` — event players, booths, attempts, guesses, codes, lobbies, player check-in
+  details, IP/presence metadata, and check-in photos as one JSONB document.
+
+Check-in details are stored on the event player record. IP addresses and approximate
+IP-based location are recorded automatically from the request. Precise browser location is
+only recorded after the player uses **Use my current location**. Check-in photos are only
+captured after the player starts the camera, which follows the notice on the scan screen.
+
 
 On first start, if `app_state` is empty and `data/passhunt.json` exists, the server imports
 that JSON once. After that, Supabase is the source of truth.
@@ -492,7 +616,24 @@ The `state` document has this shape:
       "guesses": []
     }
   ],
-  "nextAttempt": 2
+  "nextAttempt": 2,
+  "lobbies": {
+    "ABC123": {
+      "id": "L1",
+      "code": "ABC123",
+      "name": "Night Owls",
+      "leaderId": "P-…",
+      "status": "active",
+      "version": 1,
+      "members": [],
+      "turnIndex": 0,
+      "stage": null,
+      "passPhrase": ["…"],
+      "collected": [],
+      "completedAt": null
+    }
+  },
+  "nextLobby": 2
 }
 ```
 
@@ -524,7 +665,8 @@ from public.app_state;
   `SameSite=Lax`, and Secure on HTTPS. Host login is rate-limited.
 - State-changing API requests also check their `Origin` and `Sec-Fetch-Site`.
 - Security headers include CSP, HSTS, frame protection, referrer policy, permissions policy,
-  and MIME sniffing protection.
+  and MIME sniffing protection. The CSP allows Cloudflare Web Analytics when it is enabled on
+  a proxied domain.
 - Profile photos are validated as small JPEG/PNG/WebP data URLs before being stored.
 - The event game is client-played: the server records the result the browser reports. A
   determined player can forge a win or a pass QR. For a high-stakes event, add server-side
@@ -539,6 +681,9 @@ from public.app_state;
   hints.
 - 9×9 Sudoku with a fresh easy grid, unique solution, wrong-placement feedback, and an
   on-screen number pad.
+- Solo and party modes selectable from the home screen, with separate personal and shared passes.
+- Turn-based party lobbies for up to three players, with one synchronized board, rotating moves,
+  shared five-word passes, and per-member certificates.
 - Per-player five-word Pass sentences and a final order-insensitive sentence check.
 - Google sign-in through Supabase OAuth, plus manual email/password registration and login.
 - Supabase PostgreSQL profiles, Pass phrases, avatars, event data, and host analytics.
@@ -546,6 +691,8 @@ from public.app_state;
 - Monochrome light and dark themes.
 - Looping soundtrack from the project MP3, with a persisted sound toggle.
 - Camera scanning, image-upload decoding, manual check-in, and graceful camera errors.
+- Coalesced persistence, bounded auth concurrency, jittered party polling, and HTTP tuning for
+  a 100-player event.
 - Print styles for the true pass.
 
 ## Music
@@ -566,6 +713,8 @@ use it for your event, or replace it with a licensed track.
 .
 ├── index.html               Player app screens, dialogs, and icon sprite
 ├── host.html                Host login and dashboard
+├── leaderboard.html         Standalone host-authenticated live leaderboard
+├── certificate.html         Signed certificate download page
 ├── server.js                Static server, API, host auth, Supabase persistence
 ├── package.json
 ├── package-lock.json
@@ -589,8 +738,11 @@ use it for your event, or replace it with a licensed track.
 │   └── host.css             Host dashboard layout and tables
 ├── js/
 │   ├── main.js              Player app orchestration
-│   ├── host.js              Host login, dashboard, QR studio
-│   ├── api.js               Bearer-authenticated event queue
+│   ├── host.js              Host login, live dashboard, risk controls, certificates, QR studio
+│   ├── leaderboard.js       Standalone live leaderboard page
+│   ├── certificate-page.js  Certificate download page renderer
+│   ├── api.js               Bearer-authenticated event queue and party calls
+│   ├── lobby.js             Party lobby UI, polling, turn state, and certificates
 │   ├── supabase-client.js   Browser Supabase Auth client
 │   ├── avatar-crop.js       Local profile photo crop/zoom/rotate editor
 │   ├── profile.js           Local player cache, pass phrase, and account hydration

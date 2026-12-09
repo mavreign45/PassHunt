@@ -357,7 +357,7 @@ export function createPassPayload(stages) {
   return `PASSHUNT:PASS:${serial}:${codes}`;
 }
 
-export function passSerial(stages) {
+export function passSerial(stages, mode = 'solo') {
   const source = stages
     .map((stage) => `${stage.id}:${stage.code}`)
     .sort()
@@ -369,7 +369,8 @@ export function passSerial(stages) {
     hash = Math.imul(hash, 0x01000193);
   }
 
-  return `PH-${(hash >>> 0).toString(36).toUpperCase().padStart(6, '0')}`;
+  const prefix = mode === 'party' ? 'PH-P-' : 'PH-S-';
+  return `${prefix}${(hash >>> 0).toString(36).toUpperCase().padStart(6, '0')}`;
 }
 
 export async function makeQrDataUrl(text, { cellSize = 8, margin = 4 } = {}) {
