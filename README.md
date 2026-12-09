@@ -1,9 +1,9 @@
 # Pass Hunt
 
-An explorace-style booth hunt. Scan a booth QR, solve a fresh Wordle, Word Zip, or 9×9
-Sudoku challenge, and collect one word of your Pass sentence. Play solo with a personal pass,
-or form a turn-based party and find one shared pass together. A host dashboard tracks players,
-checkpoint results, answers, parties, and collected Pass Words from one small Node server.
+An explorace-style booth hunt built for groups. Scan a booth QR, solve a fresh Wordle, Word
+Zip, or 9×9 Sudoku challenge, and collect one word of your party's shared Pass sentence.
+A host dashboard tracks players, checkpoint results, answers, parties, and collected Pass
+Words from one small Node server.
 
 Pass Hunt uses vanilla JavaScript and CSS in the browser, plus a Node server backed by
 **Supabase** for PostgreSQL storage and **Supabase Auth** for player accounts. There is no
@@ -308,44 +308,36 @@ For phone camera scanning at a real event, serve the app through HTTPS with a tr
 certificate or a trusted HTTPS tunnel/reverse proxy. Open the host page from the same
 public/LAN URL that players will use so generated QR links point to the right origin.
 
-The scan screen shows a visible notice that starting the camera also takes a check-in photo
-for event security. The first time a player starts the QR camera, the app briefly uses the
-front camera with an inline 2-second countdown, stores the photo, then switches to the rear
-camera for QR scanning. No extra modal is used. Uploading a QR image or entering a manual
-code does not take a photo. Photos are visible to the authenticated host and are stored in
-the event state.
+The scan screen asks for camera access only to read the QR code. No photo is captured or
+stored. Uploading a QR image or entering a manual code works without camera access.
 
 ## The player flow
 
-Players can choose either mode from the home screen. **Play solo** keeps the original
-personal five-word pass. **Party mode** builds one shared pass for a group. Solo progress and
-party progress are separate, and a signed-in player can use both modes during the event.
+Pass Hunt is party-first. The home screen has one primary action, **Let's Play**, which opens
+the party lobby. A signed-in player either creates a party or joins one with a six-character
+code.
 
-1. **Check-in** — sign in with Google, or create/log in with email and password. Players can
-   add their real full name, Gmail address, Gmail display name, phone number, and optional
-   browser location from **Event check-in**. The account name, contact details, IP address,
-   approximate location, last login, and check-in photo appear on the host dashboard.
-2. **Scan** — use the camera, upload a booth QR image, or enter a manual code. Using the
-   camera also takes the disclosed check-in photo described above.
-3. **Welcome** — the app checks you in and explains the challenge.
-4. **Stage** — solve the challenge. Every run gets a fresh random word or Sudoku grid.
-5. **Pass Word** — the first time you clear a booth, one word of your personal five-word
-   sentence is revealed. Replaying the booth gives a new challenge but does not replace that
-   Pass Word.
-6. **Pass** — after collecting all five Pass Words, write the sentence on the pass screen.
-   Word order and punctuation do not matter; the app checks that the words are correct.
-   Solo certificates are labelled `SOLO PASS`, use a `PH-S-` serial, and download as
-   `Pass-Hunt-Solo-Certificate-…png`. Party certificates are separate and are shown in the
-   party lobby.
+1. **Sign in** — continue with Google, or create/log in with email and password.
+2. **Join a party** — create a party, share its code, or join with a code. Up to three
+   signed-in players can be in a party.
+3. **Choose a booth** — the leader or the current turn player scans the booth QR, uploads a
+   QR image, or enters the booth code.
+4. **Play the shared board** — every member sees the same game state. Turns rotate after
+   each move.
+5. **Collect the party pass** — the first time the party clears a booth, it earns one word
+   of its shared five-word sentence. Replaying a cleared booth does not replace that word.
+6. **Certificates together** — when the fifth word is earned, every member can download a
+   party certificate from the lobby, named with their own display name and the same five
+   words.
 
-Each player account gets a five-word Pass sentence stored in `profiles.pass_phrase` so it
-follows the player to another signed-in device. Local progress is merged with the account’s
-server-recorded clears after sign-in.
+Party progress is the only pass shown in the app. The old per-player pass screen has been
+removed. The server still records individual booth attempts for host reporting and keeps
+`profiles.pass_phrase` for compatibility, but players no longer collect or present a solo
+pass.
 
-## Party mode
+## Party play
 
-Party mode lets a group play one hunt together instead of collecting separate personal pass
-sentences.
+Party play lets a group find one shared pass together.
 
 1. **Create or join** — the leader creates a party and shares its six-character code. Up to
    three signed-in players can join. A player can be in one party at a time.
@@ -365,7 +357,7 @@ sentences.
    first before the shared board opens.
 4. **One party pass** — the lobby gets its own five-word sentence when it is created. The five
    words are awarded in order as the group clears five distinct booths. Pass words are never
-   credited to an individual player’s personal pass.
+   credited to an individual player.
 5. **Certificates together** — when the fifth word is earned, the lobby completes. Every
    member’s device renders its own **party certificate** with that member’s name, the party
    name and code, the same five party words, the same `PH-P-` serial, and the same completion
@@ -431,20 +423,17 @@ the current theme and appearance settings.
   fail state, so players can keep correcting until the grid is complete.
 - Mistakes are recorded, but do not affect the Pass Word.
 
-## Pass Words and the final sentence
+## Pass Words
 
-Each player receives a unique five-word grammatical sentence generated at check-in. Its
-words are the Pass Words awarded for cleared booths. Party lobbies use a separate sentence
-generated for the lobby, so every party has one shared password to find together.
+Each party receives a five-word sentence generated when the lobby is created. Its words are
+the Pass Words awarded for cleared booths, so every party has one shared pass to find
+together.
 
 - The first five **distinct** booths cleared award the five words.
 - Clearing a sixth or later booth counts on the leaderboard but does not add a sixth Pass
   Word.
-- The pass screen shows the collected words, and after all five are collected it unlocks a
-  sentence field.
-- Write the five words in any order. The app validates the word set and ignores order and
-  punctuation.
-- A verified sentence marks the pass ready for the final gate.
+- The party lobby shows the collected words and the progress meter.
+- Clearing five distinct booths completes the party pass and unlocks the party certificate.
 - Create **five checkpoints** in the host studio for the full five-word experience.
 
 The challenge words (Wordle answers and Zip targets) are independent of the Pass Words. A
@@ -477,11 +466,11 @@ The dashboard includes:
 
 - Overall pass progress (out of five words), collected Pass Words, and booth clears.
 - **Everyone / Solo / Party** filters for leaderboard and player views.
-- **Players & check-ins** cards with display name, real full name, Gmail address, Gmail
-  display name, phone, IP address, approximate location with a Google Maps link, last login,
-  login count, check-in photo, solo/party badges, and risk flags.
+- **Players** cards with display name, email, IP address, approximate location, last login,
+  login count, party badges, risk flags, and any historical check-in details retained from
+  earlier event data.
 - **Parties & certificates** cards for live parties and completed party passes.
-- Certificate download for completed solo passes and for each member of a completed party.
+- Certificate download for each member of a completed party.
 - A **Generate download QR** action that creates a signed `/certificate.html#…` link;
   scanning it on another device opens and downloads the certificate there. Certificate links
   are signed by the server and rejected if modified.
@@ -522,25 +511,18 @@ W1-CRANE
 W2-Z-SLATE
 ```
 
-The pass encodes the collected Pass Words:
-
-```text
-PASSHUNT:PASS:PH-S-XXXXXX:W1-word.W2-word...
-```
-
 ## Data and reset
 
 Supabase stores player accounts in `auth.users` (managed by Supabase Auth) and application
 data in two tables:
 
 - `profiles` — player ID, display name, email, provider, avatar, Pass phrase, timestamps.
-- `app_state` — event players, booths, attempts, guesses, codes, lobbies, player check-in
-  details, IP/presence metadata, and check-in photos as one JSONB document.
+- `app_state` — event players, booths, attempts, guesses, codes, lobbies, IP/presence
+  metadata, and any historically captured check-in details as one JSONB document.
 
-Check-in details are stored on the event player record. IP addresses and approximate
-IP-based location are recorded automatically from the request. Precise browser location is
-only recorded after the player uses **Use my current location**. Check-in photos are only
-captured after the player starts the camera, which follows the notice on the scan screen.
+IP addresses and approximate IP-based location are recorded from the request. The app no
+longer asks players for check-in details or captures a photo; the legacy profile/check-in
+endpoints remain for compatibility with older clients and existing data.
 
 
 On first start, if `app_state` is empty and `data/passhunt.json` exists, the server imports
@@ -681,19 +663,19 @@ from public.app_state;
   hints.
 - 9×9 Sudoku with a fresh easy grid, unique solution, wrong-placement feedback, and an
   on-screen number pad.
-- Solo and party modes selectable from the home screen, with separate personal and shared passes.
+- Party-first home screen with one **Let's Play** action that opens the lobby.
 - Turn-based party lobbies for up to three players, with one synchronized board, rotating moves,
-  shared five-word passes, and per-member certificates.
-- Per-player five-word Pass sentences and a final order-insensitive sentence check.
+  a shared five-word pass, a live progress meter, and per-member certificates.
+- Hidden legacy solo attempt recording kept for host reporting and backward compatibility.
 - Google sign-in through Supabase OAuth, plus manual email/password registration and login.
 - Supabase PostgreSQL profiles, Pass phrases, avatars, event data, and host analytics.
 - Read-only player profile with name, email, and a crop/zoom/rotate avatar editor.
 - Monochrome light and dark themes.
 - Looping soundtrack from the project MP3, with a persisted sound toggle.
-- Camera scanning, image-upload decoding, manual check-in, and graceful camera errors.
+- Camera scanning, image-upload decoding, manual booth-code entry, and graceful camera errors.
 - Coalesced persistence, bounded auth concurrency, jittered party polling, and HTTP tuning for
   a 100-player event.
-- Print styles for the true pass.
+- Downloadable party certificates from the lobby.
 
 ## Music
 

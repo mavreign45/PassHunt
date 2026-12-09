@@ -43,6 +43,7 @@ export class LobbyManager {
       copyText: () => {},
       toast: () => {},
       onUpdate: () => {},
+      onComplete: () => {},
       ...callbacks,
     };
     this.state = null;
@@ -91,6 +92,8 @@ export class LobbyManager {
       codeEntry: byId('lobby-code-entry'),
       pass: byId('lobby-pass'),
       wordCount: byId('lobby-word-count'),
+      passMeter: byId('lobby-pass-meter'),
+      passMeterSegments: [...document.querySelectorAll('#lobby-pass-meter span')],
       words: byId('lobby-words'),
       wordsNote: byId('lobby-words-note'),
       complete: byId('lobby-complete'),
@@ -235,22 +238,41 @@ export class LobbyManager {
 
     const previousStatus = this.state?.status;
     const previousTurn = this.state?.turnPlayerId;
+    const previousCollected = Array.isArray(this.state?.collected)
+      ? this.state.collected.length
+      : 0;
+    const collected = Array.isArray(lobby.collected) ? lobby.collected : [];
+    const earnedEntry =
+      this.state?.code === lobby.code && collected.length > previousCollected
+        ? collected[collected.length - 1]
+        : null;
+    const becameComplete = previousStatus !== 'complete' && lobby.status === 'complete';
     this.state = lobby;
     this.lastTurnPlayerId = lobby.turnPlayerId;
     this.render();
 
-    if (previousStatus !== 'complete' && lobby.status === 'complete') {
+    if (becameComplete) {
       this.callbacks.toast('Party pass complete — certificate ready');
     } else if (
       lobby.status === 'active' &&
       lobby.stage &&
-      lobby.viewer.isTurn &&
-      previousTurn !== lobby.turnPlayerId
+      previousTurn &&
+      previousTurn !== lobby.turnPlayerId &&
+      lobby.turnPlayerId
     ) {
-      this.callbacks.toast('It is your turn');
+      this.callbacks.toast(
+        lobby.viewer.isTurn
+          ? 'It is your turn'
+          : `${lobby.turnPlayerName || 'The next player'} is up`,
+      );
     }
 
     this.callbacks.onUpdate?.(lobby);
+
+    if (becameComplete || earnedEntry) {
+      this.callbacks.onComplete?.(lobby, { earnedEntry });
+    }
+
     this.startPolling();
   }
 
@@ -839,11 +861,22 @@ export class LobbyManager {
 
   renderWords(lobby) {
     const required = lobby.wordsRequired || 5;
+    const entries = Array.isArray(lobby.collected) ? lobby.collected : [];
+    const collected = entries.length;
     this.el.words.replaceChildren();
-    this.el.wordCount.textContent = `${lobby.collected.length} / ${required} words`;
+    this.el.wordCount.textContent = `${collected} / ${required} words`;
+
+    if (this.el.passMeter) {
+      this.el.passMeter.setAttribute('aria-valuemax', String(required));
+      this.el.passMeter.setAttribute('aria-valuenow', String(collected));
+
+      for (let index = 0; index < this.el.passMeterSegments.length; index += 1) {
+        this.el.passMeterSegments[index].classList.toggle('is-filled', index < collected);
+      }
+    }
 
     for (let index = 0; index < required; index += 1) {
-      const entry = lobby.collected[index];
+      const entry = entries[index];
       const item = document.createElement('li');
       item.className = 'lobby-word';
       item.classList.toggle('is-filled', Boolean(entry));
@@ -858,7 +891,9 @@ export class LobbyManager {
 
       const meta = document.createElement('small');
       meta.className = 'lobby-word__meta';
-      meta.textContent = entry ? `Booth ${entry.booth}` : 'Locked';
+      meta.textContent = entry
+        ? `${entry.completedByName || 'Hunter'} · ${entry.booth}`
+        : 'Locked';
 
       item.append(label, value, meta);
       this.el.words.append(item);

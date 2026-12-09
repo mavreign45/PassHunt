@@ -5,8 +5,8 @@ const SIZE = 5;
 const CELL_COUNT = SIZE * SIZE;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-// A 5x5 spiral that visits every cell exactly once. Rotations and reflections
-// give the booth puzzles different looks while keeping the same guarantees.
+// A 5x5 spiral used as the seed for the path shuffler. Backbite moves turn it
+// into a different full-grid path for every booth and word.
 const BASE_PATH = [
   [0, 0],
   [0, 1],
@@ -35,16 +35,7 @@ const BASE_PATH = [
   [2, 2],
 ];
 
-const TRANSFORMS = [
-  ([row, column]) => [row, column],
-  ([row, column]) => [row, SIZE - 1 - column],
-  ([row, column]) => [SIZE - 1 - row, column],
-  ([row, column]) => [SIZE - 1 - row, SIZE - 1 - column],
-  ([row, column]) => [column, row],
-  ([row, column]) => [column, SIZE - 1 - row],
-  ([row, column]) => [SIZE - 1 - column, row],
-  ([row, column]) => [SIZE - 1 - column, SIZE - 1 - row],
-];
+const PATH_SHUFFLE_MOVES = 600;
 
 const DIRECTIONS = {
   ArrowUp: [-1, 0],
@@ -657,7 +648,7 @@ export class ZipGame {
       this.drawing = false;
       this.pointer = null;
       this.lastPoint = null;
-      this.setMessage(`“${letters}” — the party complete.`, false, true);
+      this.setMessage(`“${letters}” — the party completed the ZIP.`, false, true);
     } else {
       this.partyStatus = 'playing';
       this.setMessage(
@@ -921,9 +912,14 @@ export function createZipPuzzle(wordValue, boothValue = 'W1') {
     throw new Error('A Word Zip puzzle needs a real five-to-seven-letter English word.');
   }
 
-  const hash = hashString(`${booth}:${word}`);
-  const transform = TRANSFORMS[hash % TRANSFORMS.length];
-  const pathCells = BASE_PATH.map(transform);
+  // Every client in a party derives the same board from the booth and word.
+  const seed = hashString(`zip-v2:${booth}:${word}`);
+  const random = createSeededRandom(seed);
+  const solutionPath = createHamiltonianPath(random);
+  const pathCells = solutionPath.map((index) => [
+    Math.floor(index / SIZE),
+    index % SIZE,
+  ]);
   const checkpointIndexes = buildCheckpointIndexes(word.length);
   const checkpoints = new Map();
 
@@ -945,7 +941,102 @@ export function createZipPuzzle(wordValue, boothValue = 'W1') {
     checkpoints,
     pathCells,
     checkpointIndexes,
-    solutionPath: pathCells.map(([row, column]) => row * SIZE + column),
+    solutionPath,
+  };
+}
+
+function createHamiltonianPath(random) {
+  const path = BASE_PATH.map(([row, column]) => row * SIZE + column);
+
+  for (let move = 0; move < PATH_SHUFFLE_MOVES; move += 1) {
+    if (!applyBackbiteMove(path, random)) {
+      break;
+    }
+  }
+
+  return path;
+}
+
+// Pick an endpoint, connect it to a non-adjacent neighbour, then remove the
+// edge that used to lead to that neighbour. The result is another Hamiltonian
+// path, so every puzzle still covers all 25 cells exactly once.
+function applyBackbiteMove(path, random) {
+  const starts = random() < 0.5 ? [true, false] : [false, true];
+
+  for (const fromStart of starts) {
+    const endpoint = fromStart ? path[0] : path[path.length - 1];
+    const neighbors = shuffled(gridNeighbors(endpoint), random);
+
+    for (const neighbor of neighbors) {
+      const index = path.indexOf(neighbor);
+
+      if (fromStart) {
+        if (index <= 1) {
+          continue;
+        }
+
+        const next = path.slice(0, index).reverse().concat(path.slice(index));
+        path.splice(0, path.length, ...next);
+        return true;
+      }
+
+      if (index < 0 || index >= path.length - 2) {
+        continue;
+      }
+
+      const next = path.slice(0, index + 1).concat(path.slice(index + 1).reverse());
+      path.splice(0, path.length, ...next);
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function gridNeighbors(index) {
+  const row = Math.floor(index / SIZE);
+  const column = index % SIZE;
+  const neighbors = [];
+
+  if (row > 0) {
+    neighbors.push(index - SIZE);
+  }
+
+  if (row < SIZE - 1) {
+    neighbors.push(index + SIZE);
+  }
+
+  if (column > 0) {
+    neighbors.push(index - 1);
+  }
+
+  if (column < SIZE - 1) {
+    neighbors.push(index + 1);
+  }
+
+  return neighbors;
+}
+
+function shuffled(values, random) {
+  const copy = [...values];
+
+  for (let index = copy.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(random() * (index + 1));
+    [copy[index], copy[swapIndex]] = [copy[swapIndex], copy[index]];
+  }
+
+  return copy;
+}
+
+function createSeededRandom(seed) {
+  let state = seed >>> 0;
+
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = state;
+    value = Math.imul(value ^ (value >>> 15), value | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
   };
 }
 

@@ -1,3 +1,5 @@
+import { violatesGoodGirlProtocol } from './good-girl-protocol.js';
+
 export const WORD_LENGTH = 5;
 export const INITIAL_ROWS = 6;
 
@@ -157,6 +159,10 @@ export class Game {
     }
 
     const word = this.#currentGuess;
+    if (violatesGoodGirlProtocol(word)) {
+      return { type: 'blocked-word' };
+    }
+
     if (!this.isAcceptableWord(word)) {
       return { type: 'unknown-word' };
     }

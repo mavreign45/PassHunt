@@ -7,7 +7,7 @@ export const SECURITY_HEADERS = Object.freeze({
   'Strict-Transport-Security': 'max-age=31536000',
   'Content-Security-Policy': [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+    "script-src 'self' https://static.cloudflareinsights.com",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob:",
@@ -91,6 +91,14 @@ export function requestOriginAllowed(request, url) {
 }
 
 export async function readJson(request) {
+  const declared = Number(request.headers.get('content-length') || 0);
+
+  if (Number.isFinite(declared) && declared > MAX_BODY) {
+    const error = new Error('Request body is too large.');
+    error.status = 413;
+    throw error;
+  }
+
   const text = await request.text();
 
   if (!text) {

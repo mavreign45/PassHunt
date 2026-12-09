@@ -1,6 +1,12 @@
 import { Game, GAME_STATUS, evaluateGuess } from './game.js';
+import {
+  GOOD_GIRL_PROTOCOL_MESSAGE,
+  violatesGoodGirlProtocol,
+} from './good-girl-protocol.js';
 import { pickRandomAnswer, VALID_GUESSES } from './words.js';
 import { WordleView } from './ui.js';
+
+const GOOD_GIRL_PROTOCOL_TOAST_MS = 2400;
 
 export class StageGame {
   constructor({ onFinish, onGuess }) {
@@ -278,6 +284,12 @@ export class StageGame {
       return;
     }
 
+    if (violatesGoodGirlProtocol(word)) {
+      this.view.shakeRow(state.guesses.length);
+      this.view.showToast(GOOD_GIRL_PROTOCOL_MESSAGE, GOOD_GIRL_PROTOCOL_TOAST_MS);
+      return;
+    }
+
     if (!VALID_GUESSES.has(word) && word !== state.answer) {
       this.view.shakeRow(state.guesses.length);
       this.view.showToast('Not in word list');
@@ -341,6 +353,12 @@ export class StageGame {
     if (outcome.type === 'incomplete') {
       this.view.shakeRow(rowIndex);
       this.view.showToast('Not enough letters');
+      return;
+    }
+
+    if (outcome.type === 'blocked-word') {
+      this.view.shakeRow(rowIndex);
+      this.view.showToast(GOOD_GIRL_PROTOCOL_MESSAGE, GOOD_GIRL_PROTOCOL_TOAST_MS);
       return;
     }
 

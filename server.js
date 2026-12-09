@@ -61,7 +61,7 @@ const SECURITY_HEADERS = Object.freeze({
   'Strict-Transport-Security': 'max-age=31536000',
   'Content-Security-Policy': [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com",
+    "script-src 'self' https://static.cloudflareinsights.com",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob:",
@@ -99,6 +99,9 @@ const LOBBY_CODE_WORDS = new Set(['wordle', 'zip']);
 
 const sessions = new Map();
 const loginFailures = new Map();
+const lobbyJoinFailures = new Map();
+const LOBBY_JOIN_WINDOW_MS = 10 * 60 * 1000;
+const LOBBY_JOIN_MAX_FAILURES = 15;
 
 function prunePlayerAuthCache() {
   const timestamp = Date.now();
@@ -2178,11 +2181,15 @@ function clientAddress(request) {
   const socketAddress = request.socket.remoteAddress || 'unknown';
 
   // cPanel/Passenger connects through localhost. Use the proxy's forwarded
-  // address only for private/loopback sockets so direct clients cannot spoof it.
+  // address only for private/loopback sockets so direct clients cannot spoof
+  // it. Read the rightmost entry: that is the address appended by the trusted
+  // proxy, while anything to its left may be client-supplied.
   if (isPrivateAddress(socketAddress)) {
-    const forwarded = String(request.headers['x-forwarded-for'] || '')
-      .split(',')[0]
-      .trim();
+    const chain = String(request.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const forwarded = chain[chain.length - 1] || '';
 
     if (net.isIP(forwarded)) {
       return forwarded;
@@ -2212,6 +2219,35 @@ function recordLoginFailure(address) {
 
   if (!current || current.resetAt <= Date.now()) {
     loginFailures.set(address, { count: 1, resetAt: Date.now() + 10 * 60 * 1000 });
+    return;
+  }
+
+  current.count += 1;
+}
+
+function lobbyJoinBlocked(playerId) {
+  const record = lobbyJoinFailures.get(playerId);
+
+  if (!record) {
+    return false;
+  }
+
+  if (record.resetAt <= Date.now()) {
+    lobbyJoinFailures.delete(playerId);
+    return false;
+  }
+
+  return record.count >= LOBBY_JOIN_MAX_FAILURES;
+}
+
+function recordLobbyJoinFailure(playerId) {
+  const current = lobbyJoinFailures.get(playerId);
+
+  if (!current || current.resetAt <= Date.now()) {
+    lobbyJoinFailures.set(playerId, {
+      count: 1,
+      resetAt: Date.now() + LOBBY_JOIN_WINDOW_MS,
+    });
     return;
   }
 
@@ -2787,6 +2823,7 @@ function sendDataPhoto(response, dataUrl) {
 
   const body = Buffer.from(match[2], 'base64');
   response.writeHead(200, {
+    ...SECURITY_HEADERS,
     'Content-Type': `image/${match[1].toLowerCase()}`,
     'Content-Length': body.length,
     'Cache-Control': 'private, max-age=60',
@@ -2794,8 +2831,12 @@ function sendDataPhoto(response, dataUrl) {
   response.end(body);
 }
 
+const FALLBACK_CERTIFICATE_SECRET = crypto.randomBytes(32).toString('hex');
+
 function certificateSecret() {
-  return String(process.env.HOST_COOKIE_SECRET || hostPassword || 'pass-hunt');
+  return String(
+    process.env.HOST_COOKIE_SECRET || hostPassword || FALLBACK_CERTIFICATE_SECRET,
+  );
 }
 
 function normalizeCertificatePayload(value) {
@@ -2962,7 +3003,11 @@ async function handlePlayerPicture(request, response, playerId) {
   const picture = String(profile?.picture ?? '');
 
   if (/^https:\/\//i.test(picture)) {
-    response.writeHead(302, { Location: picture, 'Cache-Control': 'private, max-age=300' });
+    response.writeHead(302, {
+      ...SECURITY_HEADERS,
+      Location: picture,
+      'Cache-Control': 'private, max-age=300',
+    });
     response.end();
     return;
   }
@@ -3247,6 +3292,11 @@ async function handleApi(request, response, pathname) {
       return;
     }
 
+    if (lobbyJoinBlocked(user.playerId)) {
+      sendJson(response, 429, { error: 'Too many join attempts. Try again later.' });
+      return;
+    }
+
     const body = await readBody(request);
     const result = joinLobby({
       code: body.code,
@@ -3255,10 +3305,12 @@ async function handleApi(request, response, pathname) {
     });
 
     if (result.error) {
+      recordLobbyJoinFailure(user.playerId);
       sendLobbyResult(response, result, user);
       return;
     }
 
+    lobbyJoinFailures.delete(user.playerId);
     await persist();
     sendLobbyResult(response, result, user);
     return;
@@ -3773,6 +3825,7 @@ async function main() {
     pruneHostSessions();
     prunePlayerAuthCache();
     pruneExpiredRecords(loginFailures);
+    pruneExpiredRecords(lobbyJoinFailures);
   }, 10 * 60 * 1000);
   maintenance.unref();
 

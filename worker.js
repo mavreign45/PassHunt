@@ -91,6 +91,9 @@ const hostLoginFailures = new Map();
 const signupAttempts = new Map();
 const SIGNUP_WINDOW_MS = 10 * 60 * 1000;
 const SIGNUP_MAX_ATTEMPTS = 60;
+const lobbyJoinFailures = new Map();
+const LOBBY_JOIN_WINDOW_MS = 10 * 60 * 1000;
+const LOBBY_JOIN_MAX_FAILURES = 15;
 
 function now() {
   return new Date().toISOString();
@@ -966,7 +969,40 @@ async function handleLobbyCreate(request, env, user) {
   return lobbyJson(result, user);
 }
 
+function lobbyJoinBlocked(playerId) {
+  const record = lobbyJoinFailures.get(playerId);
+
+  if (!record) {
+    return false;
+  }
+
+  if (record.resetAt <= Date.now()) {
+    lobbyJoinFailures.delete(playerId);
+    return false;
+  }
+
+  return record.count >= LOBBY_JOIN_MAX_FAILURES;
+}
+
+function recordLobbyJoinFailure(playerId) {
+  const current = lobbyJoinFailures.get(playerId);
+
+  if (!current || current.resetAt <= Date.now()) {
+    lobbyJoinFailures.set(playerId, {
+      count: 1,
+      resetAt: Date.now() + LOBBY_JOIN_WINDOW_MS,
+    });
+    return;
+  }
+
+  current.count += 1;
+}
+
 async function handleLobbyJoin(request, env, user) {
+  if (lobbyJoinBlocked(user.playerId)) {
+    return json({ error: 'Too many join attempts. Try again later.' }, 429);
+  }
+
   const body = await readJson(request);
   const result = await mutateState(env, (store) =>
     joinLobby(store, {
@@ -975,6 +1011,12 @@ async function handleLobbyJoin(request, env, user) {
       playerName: user.name,
     }),
   );
+
+  if (result.error) {
+    recordLobbyJoinFailure(user.playerId);
+  } else {
+    lobbyJoinFailures.delete(user.playerId);
+  }
 
   return lobbyJson(result, user);
 }
@@ -1171,7 +1213,7 @@ async function handleHostLogin(request, env) {
 }
 
 function certificateSecret(env) {
-  return String(env.HOST_COOKIE_SECRET || env.HOST_PASSWORD || 'pass-hunt');
+  return String(env.HOST_COOKIE_SECRET || '');
 }
 
 function base64UrlEncode(value) {
@@ -1279,6 +1321,10 @@ async function verifyCertificateToken(env, token) {
 }
 
 async function handleHostCertificateSign(request, env) {
+  if (!certificateSecret(env)) {
+    return json({ error: 'HOST_COOKIE_SECRET is not configured.' }, 500);
+  }
+
   const body = await readJson(request);
   const certificate = normalizeCertificatePayload(body);
 
@@ -1290,6 +1336,10 @@ async function handleHostCertificateSign(request, env) {
 }
 
 async function handleCertificateVerify(request, env) {
+  if (!certificateSecret(env)) {
+    return json({ error: 'Certificate verification is not configured.' }, 503);
+  }
+
   const body = await readJson(request);
   const certificate = await verifyCertificateToken(env, String(body.token || ''));
 

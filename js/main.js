@@ -6,7 +6,6 @@ import {
   recordStageStart,
   resetPlayerProgress,
   resolveBoothCode,
-  saveCheckin,
   savePassPhrase,
   setUnauthorizedHandler,
   updateProfilePhoto,
@@ -28,27 +27,17 @@ import {
 } from './supabase-client.js';
 import { LoadingScreen } from './loader.js';
 import { BUILT_IN_TRACK, Soundtrack } from './music.js';
-import { normalizePassPhrase, sentenceMatches } from './passphrase.js';
-import {
-  certificateFileName,
-  downloadCertificate,
-  drawCertificate,
-} from './certificate.js';
 import {
   clearPlayer,
   createPlayerFromAccount,
   ensurePassPhrase,
   loadPlayer,
-  updatePlayerCheckin,
   updatePlayerPicture,
 } from './profile.js';
 import {
   clearStageFromLocation,
-  createPassPayload,
-  makeQrDataUrl,
   parseStageFromLocation,
   parseStageInput,
-  passSerial,
 } from './qr.js';
 import { QrScanner } from './scanner.js';
 import { StageGame } from './stage.js';
@@ -99,10 +88,7 @@ class PassHuntApp {
     this.progress = loadProgress();
     this.activeStage = null;
     this.activeAttemptId = null;
-    this.currentCode = null;
     this.resultWon = false;
-    this.passToken = 0;
-    this.certificateToken = 0;
     this.appearance = loadAppearance();
     this.tracks = [];
     this.selectedTrackId = null;
@@ -154,11 +140,6 @@ class PassHuntApp {
     this.partyLaunchTimer = null;
     this.partyLaunchToken = 0;
     this.partyLaunching = false;
-    this.checkinLocation = null;
-    this.checkinBusy = false;
-    this.checkinPromptTimer = null;
-    this.scanCheckinAttempted = false;
-    this.scanCheckinStream = null;
 
     this.cacheElements();
     this.lobby = new LobbyManager({
@@ -171,6 +152,7 @@ class PassHuntApp {
       copyText: (value, message) => this.copyText(value, message),
       toast: (message) => this.showToast(message),
       onUpdate: (lobby) => this.handleLobbyUpdate(lobby),
+      onComplete: (lobby, detail) => this.handlePartyComplete(lobby, detail),
     });
     this.bindEvents();
     this.applyTheme(this.getInitialTheme(), { persist: false });
@@ -211,19 +193,8 @@ class PassHuntApp {
       profileSource: byId('profile-source'),
       profileName: byId('profile-name'),
       profileEmail: byId('profile-email'),
-      profileCheckin: byId('profile-checkin'),
       profilePhotoButton: byId('profile-photo-button'),
       profilePhotoInput: byId('profile-photo-input'),
-      checkinDialog: byId('checkin-dialog'),
-      checkinFullName: byId('checkin-full-name'),
-      checkinGmail: byId('checkin-gmail'),
-      checkinGmailName: byId('checkin-gmail-name'),
-      checkinPhone: byId('checkin-phone'),
-      checkinLocation: byId('checkin-location'),
-      checkinLocationStatus: byId('checkin-location-status'),
-      checkinStatus: byId('checkin-status'),
-      checkinSave: byId('checkin-save'),
-      checkinSkip: byId('checkin-skip'),
       musicPlayer: byId('music-player'),
       musicTrackSelect: byId('music-track'),
       musicFileName: byId('music-file-name'),
@@ -231,11 +202,6 @@ class PassHuntApp {
       musicPreview: byId('music-preview-toggle'),
       musicLoop: byId('music-loop'),
       musicNext: byId('music-next'),
-      homeProgress: byId('home-progress'),
-      homeCodeCount: byId('home-code-count'),
-      homeCodeChips: byId('home-code-chips'),
-      passCta: document.querySelector('[data-pass-cta]'),
-      passCtaCount: byId('pass-cta-count'),
       stageBooth: byId('stage-booth'),
       stageTitle: byId('stage-title'),
       stageCode: byId('stage-code'),
@@ -262,9 +228,6 @@ class PassHuntApp {
       crosswordStage: byId('crossword-stage'),
       scanner: byId('scanner'),
       scannerState: byId('scanner-state'),
-      scannerCheckin: byId('scanner-checkin'),
-      scannerCheckinCount: byId('scanner-checkin-count'),
-      scanPhotoNotice: byId('scan-photo-notice'),
       scannerPlaceholderText: document.querySelector('#scanner-placeholder p'),
       scannerRetry: byId('scanner-retry'),
       qrFile: byId('qr-file'),
@@ -281,19 +244,15 @@ class PassHuntApp {
       welcomeAttempts: byId('welcome-attempts'),
       welcomeCopy: byId('welcome-copy'),
       welcomeStart: byId('welcome-start'),
-      welcomePass: byId('welcome-pass'),
       welcomeLeave: byId('welcome-leave'),
       resultDialog: byId('result-dialog'),
       resultMark: byId('result-mark'),
       resultKicker: byId('result-kicker'),
       resultTitle: byId('result-title'),
       resultText: byId('result-text'),
-      resultCodeWrap: byId('result-code-wrap'),
-      codeReveal: byId('code-reveal'),
       resultAnswerWrap: byId('result-answer-wrap'),
       resultAnswer: byId('result-answer'),
       resultPrimary: byId('result-primary'),
-      resultSecondary: byId('result-secondary'),
       resultHome: byId('result-home'),
       codeDialog: byId('code-dialog'),
       codeForm: byId('code-form'),
@@ -326,28 +285,6 @@ class PassHuntApp {
       leaveDialog: byId('leave-dialog'),
       leaveConfirm: byId('leave-confirm'),
       leaveCancel: byId('leave-cancel'),
-      passTicket: byId('pass-ticket'),
-      passCodes: byId('pass-codes'),
-      passPlayer: byId('pass-player'),
-      passSerial: byId('pass-serial'),
-      passCount: byId('pass-count'),
-      passQrWrap: byId('pass-qr-wrap'),
-      passQr: byId('pass-qr'),
-      passSentence: byId('pass-sentence'),
-      passSentenceWords: byId('pass-sentence-words'),
-      passSentenceForm: byId('pass-sentence-form'),
-      passSentenceInput: byId('pass-sentence-input'),
-      passSentenceError: byId('pass-sentence-error'),
-      passSentenceSubmit: byId('pass-sentence-submit'),
-      passSentenceStatus: byId('pass-sentence-status'),
-      passSentenceCount: byId('pass-sentence-count'),
-      passCertificate: byId('pass-certificate'),
-      passCertificateCopy: byId('pass-certificate-copy'),
-      passCertificateCanvas: byId('pass-certificate-canvas'),
-      passEmpty: byId('pass-empty'),
-      passActions: byId('pass-actions'),
-      passPrint: document.querySelector('[data-action="print-pass"]'),
-      passNote: byId('pass-note'),
       toast: byId('toast'),
     };
   }
@@ -416,10 +353,6 @@ class PassHuntApp {
     }
     this.el.profileLogout.addEventListener('click', () => this.handleLogout());
     this.el.profileReset.addEventListener('click', () => this.openResetDialog());
-    this.el.profileCheckin.addEventListener('click', () => this.openCheckinDialog());
-    this.el.checkinLocation.addEventListener('click', () => this.captureCheckinLocation());
-    this.el.checkinSave.addEventListener('click', () => this.handleCheckinSave());
-    this.el.checkinSkip.addEventListener('click', () => this.el.checkinDialog.close());
     this.el.resetCancel.addEventListener('click', () => this.el.resetDialog.close());
     this.el.resetConfirm.addEventListener('click', () => this.handleResetProgress());
     this.el.profilePhotoButton.addEventListener('click', () =>
@@ -446,14 +379,6 @@ class PassHuntApp {
       }
     });
     this.el.qrFile.addEventListener('change', () => this.handleQrFile());
-    this.el.passSentenceForm.addEventListener('submit', (event) =>
-      this.handleSentenceSubmit(event),
-    );
-    this.el.passSentenceInput.addEventListener('input', () => {
-      this.el.passSentenceError.textContent = '';
-      this.el.passSentenceInput.removeAttribute('aria-invalid');
-      this.updateSentenceCount();
-    });
     this.el.fontColor.addEventListener('input', () => this.applyFontColor(this.el.fontColor.value));
     this.el.fontBold.addEventListener('change', () =>
       this.applyFontBold(this.el.fontBold.checked),
@@ -470,16 +395,11 @@ class PassHuntApp {
     this.el.musicLoop.addEventListener('click', () => this.toggleMusicLoop());
     this.el.musicNext.addEventListener('click', () => this.nextTrack());
     this.el.welcomeStart.addEventListener('click', () => this.startFromWelcome());
-    this.el.welcomePass.addEventListener('click', () => {
-      this.el.welcomeDialog.close();
-      this.openPass(true);
-    });
     this.el.welcomeLeave.addEventListener('click', () => {
       this.el.welcomeDialog.close();
       this.leaveStageNow();
     });
     this.el.resultPrimary.addEventListener('click', () => this.handleResultPrimary());
-    this.el.resultSecondary.addEventListener('click', () => this.openPass(true));
     this.el.resultHome.addEventListener('click', () => this.goHome(true));
     this.el.leaveConfirm.addEventListener('click', () => {
       this.el.leaveDialog.close();
@@ -842,145 +762,6 @@ class PassHuntApp {
     this.openDialog(this.el.profileDialog);
   }
 
-  openCheckinDialog() {
-    if (!this.authenticated || !this.player) {
-      return;
-    }
-
-    this.checkinLocation = this.player.checkin || null;
-    this.el.checkinFullName.value = this.player.fullName || this.player.name || '';
-    this.el.checkinGmail.value =
-      this.player.gmail || (this.player.source === 'google' ? this.player.email || '' : '');
-    this.el.checkinGmailName.value =
-      this.player.gmailName || (this.player.source === 'google' ? this.player.name || '' : '');
-    this.el.checkinPhone.value = this.player.phone || '';
-    this.el.checkinStatus.textContent = '';
-    this.el.checkinSave.disabled = false;
-    this.el.checkinSave.textContent = 'Save check-in';
-    this.updateCheckinLocationStatus();
-    this.openDialog(this.el.checkinDialog);
-  }
-
-  updateCheckinLocationStatus() {
-    const location = this.checkinLocation;
-
-    if (!location) {
-      this.el.checkinLocationStatus.textContent = 'Location not shared yet.';
-      return;
-    }
-
-    const accuracy = Number(location.accuracy);
-    this.el.checkinLocationStatus.textContent = Number.isFinite(accuracy)
-      ? `Location captured (about ${Math.round(accuracy)} m accuracy).`
-      : 'Location captured.';
-  }
-
-  scheduleCheckinPrompt() {
-    window.clearTimeout(this.checkinPromptTimer);
-    this.checkinPromptTimer = null;
-
-    if (
-      !this.authenticated ||
-      !this.player ||
-      (this.player.phone && this.player.fullName) ||
-      this.checkinPromptTimer
-    ) {
-      return;
-    }
-
-    this.checkinPromptTimer = window.setTimeout(() => {
-      this.checkinPromptTimer = null;
-
-      if (
-        this.authenticated &&
-        this.currentScreen === 'home' &&
-        !document.querySelector('dialog[open]')
-      ) {
-        this.openCheckinDialog();
-      }
-    }, 1600);
-  }
-
-  captureCheckinLocation() {
-    if (!navigator.geolocation) {
-      this.el.checkinLocationStatus.textContent =
-        'This browser does not support location sharing.';
-      return;
-    }
-
-    this.el.checkinLocation.disabled = true;
-    this.el.checkinLocation.textContent = 'Getting location…';
-    this.el.checkinLocationStatus.textContent = 'Waiting for location permission…';
-
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        this.checkinLocation = {
-          latitude: Number(position.coords.latitude.toFixed(6)),
-          longitude: Number(position.coords.longitude.toFixed(6)),
-          accuracy: Number.isFinite(position.coords.accuracy)
-            ? Math.round(position.coords.accuracy)
-            : null,
-        };
-        this.el.checkinLocation.disabled = false;
-        this.el.checkinLocation.textContent = 'Update my location';
-        this.updateCheckinLocationStatus();
-      },
-      (error) => {
-        this.el.checkinLocation.disabled = false;
-        this.el.checkinLocation.textContent = 'Use my current location';
-        this.el.checkinLocationStatus.textContent =
-          error.code === error.PERMISSION_DENIED
-            ? 'Location permission was denied. You can continue without it.'
-            : 'Location could not be read. You can continue without it.';
-      },
-      { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 },
-    );
-  }
-
-  async handleCheckinSave() {
-    if (this.checkinBusy || !this.authenticated || !this.player) {
-      return;
-    }
-
-    this.checkinBusy = true;
-    this.el.checkinSave.disabled = true;
-    this.el.checkinSave.textContent = 'Saving…';
-    this.el.checkinStatus.textContent = '';
-
-    try {
-      const payload = await saveCheckin({
-        phone: this.el.checkinPhone.value.trim(),
-        fullName: this.el.checkinFullName.value.trim(),
-        gmail: this.el.checkinGmail.value.trim(),
-        gmailName: this.el.checkinGmailName.value.trim(),
-        location: this.checkinLocation,
-      });
-
-      if (!payload?.profile) {
-        throw new Error('The check-in could not be saved.');
-      }
-
-      this.player = updatePlayerCheckin(this.player, {
-        phone: payload.profile.phone,
-        fullName: payload.profile.fullName,
-        gmail: payload.profile.gmail,
-        gmailName: payload.profile.gmailName,
-        checkin: payload.profile.checkin,
-        checkinPhoto: payload.profile.photo,
-      });
-      this.syncProfileDialog();
-      this.el.checkinDialog.close();
-      this.showToast('Check-in saved');
-    } catch (error) {
-      this.el.checkinStatus.textContent =
-        error.message || 'The check-in could not be saved.';
-    } finally {
-      this.checkinBusy = false;
-      this.el.checkinSave.disabled = false;
-      this.el.checkinSave.textContent = 'Save check-in';
-    }
-  }
-
   openResetDialog() {
     if (!this.authenticated || !this.player) {
       return;
@@ -1309,9 +1090,6 @@ class PassHuntApp {
             (this.currentScreen === 'stage' ? this.activeStage?.game : 'general'),
         );
         break;
-      case 'open-pass':
-        this.openPass();
-        break;
       case 'toggle-theme':
         this.applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
         break;
@@ -1344,15 +1122,6 @@ class PassHuntApp {
         break;
       case 'retry-camera':
         this.startScanner();
-        break;
-      case 'copy-code':
-        this.copyText(this.currentCode, 'Pass Word copied', button);
-        break;
-      case 'print-pass':
-        window.print();
-        break;
-      case 'download-certificate':
-        this.handleCertificateDownload();
         break;
       default:
         break;
@@ -1473,7 +1242,6 @@ class PassHuntApp {
 
     this.updateProfileButton();
     this.refreshProgress();
-    this.scheduleCheckinPrompt();
   }
 
   handleUnauthorized() {
@@ -1531,7 +1299,8 @@ class PassHuntApp {
     }
 
     if (!this.lobby?.state) {
-      this.startScanFlow('solo');
+      this.openLobby();
+      this.showToast('Join a party, then scan from the lobby');
       return;
     }
 
@@ -1582,7 +1351,48 @@ class PassHuntApp {
     return true;
   }
 
+  handlePartyComplete(lobby, { earnedEntry = null } = {}) {
+    if (!lobby || this.winPopupPending) {
+      return;
+    }
+
+    if (this.activeStage?.lobbyCode && this.activeStage.lobbyCode !== lobby.code) {
+      return;
+    }
+
+    const complete = lobby.status === 'complete';
+    const collected = Array.isArray(lobby.collected) ? lobby.collected : [];
+    const required = lobby.wordsRequired || 5;
+    const earned = earnedEntry?.code ? String(earnedEntry.code).toUpperCase() : null;
+    const earnedBy =
+      earnedEntry?.completedBy && earnedEntry.completedBy === this.player?.id
+        ? 'you'
+        : earnedEntry?.completedByName || '';
+    this.lobbyResult = true;
+    this.el.resultMark.dataset.state = 'won';
+    this.el.resultMark.innerHTML =
+      '<svg class="icon"><use href="#icon-check"></use></svg>';
+    this.el.resultKicker.textContent = complete
+      ? 'PARTY PASS COMPLETE'
+      : 'PARTY BOOTH CLEARED';
+    this.el.resultTitle.textContent = 'Great job!';
+    this.el.resultText.textContent = earned
+      ? `“${earned}” is now on the party pass${earnedBy ? `, earned by ${earnedBy}` : ''}. ${collected.length} of ${required} words collected.${
+          complete ? ' The party pass is complete — your certificate is ready in the lobby.' : ''
+        }`
+      : `Your party collected all five Pass Words. Your certificate is ready in the ${
+          lobby.name || 'party'
+        } lobby.`;
+    this.el.resultAnswerWrap.hidden = true;
+    this.el.resultPrimary.disabled = false;
+    this.el.resultPrimary.textContent = 'Back to the party';
+    this.el.resultHome.hidden = true;
+    this.openDialog(this.el.resultDialog);
+  }
+
   handleLobbyUpdate(lobby) {
+    this.updatePartyProgress(lobby);
+
     if (!lobby) {
       this.cancelPartyLaunch();
 
@@ -1888,7 +1698,6 @@ class PassHuntApp {
           if (!payload?.lobby) {
             this.winPopupPending = false;
           } else {
-            this.currentCode = null;
             this.resultWon = true;
             this.showWinPopup(stage, () => {
               this.lobbyResult = true;
@@ -2522,19 +2331,8 @@ class PassHuntApp {
     }
 
     this.scanIntent = intent;
-    this.updateScanPhotoNotice();
     this.startMusic();
     this.navigate('scan');
-  }
-
-  updateScanPhotoNotice() {
-    if (!this.el.scanPhotoNotice) {
-      return;
-    }
-
-    this.el.scanPhotoNotice.textContent = this.player?.checkinPhoto
-      ? 'Camera access is only used to scan booth QR codes. Your check-in photo is already saved.'
-      : 'Starting the camera also takes a check-in photo for event security. Event staff can see it with your name, phone, and approximate location.';
   }
 
   startUpdateTimer() {
@@ -2643,8 +2441,6 @@ class PassHuntApp {
 
     if (screenName === 'scan') {
       window.requestAnimationFrame(() => this.startScanner());
-    } else if (screenName === 'pass') {
-      this.renderPass();
     } else if (screenName === 'lobby') {
       window.requestAnimationFrame(() => this.lobby?.activate());
     }
@@ -2978,7 +2774,7 @@ class PassHuntApp {
         ? 'YOUR TURN'
         : cleared
           ? 'ALREADY CLEARED'
-          : 'CHECKED IN';
+          : 'READY';
     this.el.welcomeStatus.classList.toggle('chip--ghost', !cleared && !isLobby);
     this.el.welcomeStageName.textContent = stage.title;
     this.el.welcomeAttempts.textContent = isPartyInit
@@ -2999,18 +2795,18 @@ class PassHuntApp {
       : isLobby
         ? `You’re playing this booth for ${stage.lobbyName || 'your party'}. Clear it to earn the next shared Pass Word. Your party is collecting one pass together.`
         : cleared
-      ? 'You have already cleared this booth. Replay it for fun, or take your Pass Word to the final gate.'
+      ? 'You have already cleared this booth. Replay it for fun, or head back to the party.'
       : isSudoku
-        ? `You’re checked in. ${fresh ? 'A fresh 9×9 grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Conflicting numbers turn red, so you can correct them without losing the run.`
+        ? `${fresh ? 'A fresh 9×9 grid every run. ' : ''}Fill every row, column, and 3×3 box with 1–9. Conflicting numbers turn red, so you can correct them without losing the run.`
         : isZip
-          ? `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Start at the green letter, fill every cell, and make the checkpoint letters spell an English word. Use Hint if you get stuck.`
+          ? `${fresh ? 'A fresh word every run. ' : ''}Start at the green letter, fill every cell, and make the checkpoint letters spell an English word. Use Hint if you get stuck.`
           : isClownfish
-            ? `You’re checked in. ${fresh ? 'A fresh run every time. ' : ''}Answer one-word questions: correct answers dive deeper, misses and timeouts float you up. Reach 5 points to clear the run.`
+            ? `${fresh ? 'A fresh run every time. ' : ''}Answer one-word questions: correct answers dive deeper, misses and timeouts float you up. Reach 5 points to clear the run.`
             : isLingo
-              ? `You’re checked in. ${fresh ? 'Fresh questions every run. ' : ''}Answer all 10 language questions correctly. One wrong answer ends the run — there is no timer, so take your time.`
+              ? `${fresh ? 'Fresh questions every run. ' : ''}Answer all 10 language questions correctly. One wrong answer ends the run — there is no timer, so take your time.`
               : isCrossword
-                ? `You’re checked in. ${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
-                : `You’re checked in. ${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
+                ? `${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
+                : `${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
     this.el.welcomeStart.textContent = isPartyInit
       ? 'Start shared game'
       : isLobby
@@ -3030,7 +2826,6 @@ class PassHuntApp {
                 : 'Start the word';
     this.el.welcomeStart.dataset.label = this.el.welcomeStart.textContent;
     this.el.welcomeStart.disabled = false;
-    this.el.welcomePass.hidden = !cleared || isLobby;
     this.openDialog(this.el.welcomeDialog);
   }
 
@@ -3043,7 +2838,7 @@ class PassHuntApp {
     this.el.welcomeStart.disabled = true;
     this.el.welcomeStart.textContent = this.activeStage.lobbyCode
       ? 'Starting your turn…'
-      : 'Checking in…';
+      : 'Starting…';
 
     let payload;
 
@@ -3134,15 +2929,6 @@ class PassHuntApp {
       return;
     }
 
-    if (this.shouldCaptureScanCheckin()) {
-      this.captureScanCheckin().finally(() => {
-        if (this.currentScreen === 'scan') {
-          this.beginScanner();
-        }
-      });
-      return;
-    }
-
     this.beginScanner();
   }
 
@@ -3151,128 +2937,7 @@ class PassHuntApp {
     this.scanner.start();
   }
 
-  shouldCaptureScanCheckin() {
-    return Boolean(
-      this.authenticated &&
-        this.player &&
-        !this.player.checkinPhoto &&
-        !this.scanCheckinAttempted &&
-        window.isSecureContext &&
-        navigator.mediaDevices?.getUserMedia,
-    );
-  }
-
-  async captureScanCheckin() {
-    this.scanCheckinAttempted = true;
-    this.el.scannerCheckin.hidden = false;
-    this.el.scannerCheckinCount.textContent = '2';
-    this.updateScannerState({
-      status: 'starting',
-      message: 'Taking your check-in photo…',
-    });
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: false,
-        video: {
-          facingMode: { ideal: 'user' },
-          width: { ideal: 720 },
-          height: { ideal: 720 },
-        },
-      });
-
-      if (this.currentScreen !== 'scan') {
-        stream.getTracks().forEach((track) => track.stop());
-        return;
-      }
-
-      this.scanCheckinStream = stream;
-      this.el.scannerVideo.srcObject = stream;
-      this.el.scannerVideo.muted = true;
-      this.el.scannerVideo.playsInline = true;
-      await this.el.scannerVideo.play();
-
-      for (const count of [2, 1]) {
-        if (this.currentScreen !== 'scan') {
-          return;
-        }
-        this.el.scannerCheckinCount.textContent = String(count);
-        await new Promise((resolve) => window.setTimeout(resolve, 700));
-      }
-
-      this.el.scannerCheckinCount.textContent = '✓';
-      const photo = this.captureScanCheckinFrame();
-
-      if (!photo) {
-        return;
-      }
-
-      const payload = await saveCheckin({ photo });
-      this.player = updatePlayerCheckin(this.player, {
-        phone: payload?.profile?.phone || this.player.phone,
-        fullName: payload?.profile?.fullName || this.player.fullName,
-        gmail: payload?.profile?.gmail || this.player.gmail,
-        gmailName: payload?.profile?.gmailName || this.player.gmailName,
-        checkin: payload?.profile?.checkin || this.player.checkin,
-        checkinPhoto: Boolean(payload?.profile?.photo),
-      });
-      this.updateScanPhotoNotice();
-      this.showToast('Check-in photo saved');
-    } catch {
-      // Camera denial or failure should never block QR scanning.
-    } finally {
-      this.stopScanCheckinStream();
-      this.el.scannerCheckin.hidden = true;
-      if (this.el.scannerVideo.srcObject) {
-        this.el.scannerVideo.srcObject = null;
-      }
-    }
-  }
-
-  captureScanCheckinFrame() {
-    const video = this.el.scannerVideo;
-    const width = video.videoWidth;
-    const height = video.videoHeight;
-
-    if (!width || !height) {
-      return '';
-    }
-
-    const size = Math.min(width, height);
-    const canvas = document.createElement('canvas');
-    canvas.width = 480;
-    canvas.height = 480;
-    const context = canvas.getContext('2d');
-
-    if (!context) {
-      return '';
-    }
-
-    context.drawImage(
-      video,
-      (width - size) / 2,
-      (height - size) / 2,
-      size,
-      size,
-      0,
-      0,
-      480,
-      480,
-    );
-    return canvas.toDataURL('image/jpeg', 0.82);
-  }
-
-  stopScanCheckinStream() {
-    if (!this.scanCheckinStream) {
-      return;
-    }
-
-    this.scanCheckinStream.getTracks().forEach((track) => track.stop());
-    this.scanCheckinStream = null;
-  }
-
   stopScanner() {
-    this.stopScanCheckinStream();
     this.scanner.stop();
     this.updateScannerState({ status: 'idle', message: 'Camera off' });
   }
@@ -3478,7 +3143,6 @@ class PassHuntApp {
     }
 
     if (!outcome.won) {
-      this.currentCode = null;
       this.resultWon = false;
 
       if (this.player) {
@@ -3494,7 +3158,6 @@ class PassHuntApp {
 
     this.beginWinCelebration();
     const record = this.recordCompletion(this.activeStage);
-    this.currentCode = record.code;
     this.resultWon = true;
     this.refreshProgress();
     this.refreshStageMeta();
@@ -3561,7 +3224,6 @@ class PassHuntApp {
     }
 
     if (!outcome.won) {
-      this.currentCode = null;
       this.resultWon = false;
       this.lobbyResult = false;
       this.showLossResult(outcome);
@@ -3590,16 +3252,12 @@ class PassHuntApp {
         this.el.resultTitle.textContent = 'Could not save this turn';
         this.el.resultText.textContent =
           'The booth was cleared on this device, but the party did not record it. Go back and take the booth again.';
-        this.el.resultCodeWrap.hidden = true;
         this.el.resultAnswerWrap.hidden = true;
         this.el.resultPrimary.textContent = 'Back to the party';
-        this.el.resultSecondary.hidden = true;
         this.el.resultHome.hidden = true;
         this.openDialog(this.el.resultDialog);
         return;
       }
-
-      this.currentCode = null;
       this.resultWon = true;
       this.showWinPopup(stage, () => {
         this.lobbyResult = true;
@@ -3621,7 +3279,9 @@ class PassHuntApp {
     this.el.resultMark.dataset.state = 'won';
     this.el.resultMark.innerHTML =
       '<svg class="icon"><use href="#icon-check"></use></svg>';
-    this.el.resultKicker.textContent = 'PARTY BOOTH CLEARED';
+    this.el.resultKicker.textContent = complete
+      ? 'PARTY PASS COMPLETE'
+      : 'PARTY BOOTH CLEARED';
     this.el.resultTitle.textContent = 'Great job!';
     this.el.resultText.textContent = earned
       ? `“${earned}” is now on the party pass. ${lobby.collected.length} of ${
@@ -3640,10 +3300,8 @@ class PassHuntApp {
                     ? 'The grid is complete.'
                     : 'Your turn is done.'
         }`;
-    this.el.resultCodeWrap.hidden = true;
     this.el.resultAnswerWrap.hidden = true;
     this.el.resultPrimary.textContent = 'Back to the party';
-    this.el.resultSecondary.hidden = true;
     this.el.resultHome.hidden = true;
     this.openDialog(this.el.resultDialog);
   }
@@ -3719,42 +3377,34 @@ class PassHuntApp {
 
     if (record.full) {
       this.el.resultText.textContent =
-        'Your five Pass Words are already collected. This booth still counts on the leaderboard.';
+        'This booth is already recorded. It still counts toward the host leaderboard.';
     } else if (record.isNew && isSudoku) {
       const mistakeText =
         mistakes === 0
           ? 'with no mistakes'
           : `with ${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}`;
-      this.el.resultText.textContent = `Grid complete ${mistakeText}. This Pass Word is now on your pass.`;
+      this.el.resultText.textContent = `Grid complete ${mistakeText}. This booth is recorded for the host.`;
     } else if (record.isNew && isZip) {
-      this.el.resultText.textContent = `You traced ${outcome.foundWord || outcome.answer}. This Pass Word is now on your pass.`;
+      this.el.resultText.textContent = `You traced ${outcome.foundWord || outcome.answer}. This booth is recorded for the host.`;
     } else if (record.isNew && isClownfish) {
       const questionText = tries === 1 ? '1 question' : `${tries} questions`;
-      this.el.resultText.textContent = `You dived to five points in ${questionText}. This Pass Word is now on your pass.`;
+      this.el.resultText.textContent = `You dived to five points in ${questionText}. This booth is recorded for the host.`;
     } else if (record.isNew && isLingo) {
       this.el.resultText.textContent =
-        'Ten correct answers in a row. This Pass Word is now on your pass.';
+        'Ten correct answers in a row. This booth is recorded for the host.';
     } else if (record.isNew && isCrossword) {
       const mistakeText =
         mistakes === 0
           ? 'with no mistakes'
           : `with ${mistakes} ${mistakes === 1 ? 'mistake' : 'mistakes'}`;
-      this.el.resultText.textContent = `Crossword complete ${mistakeText}. This Pass Word is now on your pass.`;
+      this.el.resultText.textContent = `Crossword complete ${mistakeText}. This booth is recorded for the host.`;
     } else if (record.isNew) {
-      this.el.resultText.textContent = `You got it in ${tries} ${tries === 1 ? 'try' : 'tries'}. This Pass Word is now on your pass.`;
+      this.el.resultText.textContent = `You got it in ${tries} ${tries === 1 ? 'try' : 'tries'}. This booth is recorded for the host.`;
     } else {
-      this.el.resultText.textContent = 'This booth is already on your pass. Your Pass Word is still safe.';
+      this.el.resultText.textContent = 'This booth was already recorded. Nothing is lost.';
     }
-
-    this.el.resultCodeWrap.hidden = Boolean(record.full);
     this.el.resultAnswerWrap.hidden = true;
-
-    if (!record.full) {
-      this.renderCode(record.code);
-    }
-    this.el.resultPrimary.textContent = 'Scan next booth';
-    this.el.resultSecondary.hidden = false;
-    this.el.resultSecondary.textContent = 'View pass';
+    this.el.resultPrimary.textContent = 'Back to the party';
     this.el.resultHome.hidden = false;
     this.openDialog(this.el.resultDialog);
   }
@@ -3773,11 +3423,9 @@ class PassHuntApp {
       this.el.resultTitle.textContent = 'One wrong answer';
       this.el.resultText.textContent = `You fell at question ${round} of 10. The correct answer was “${
         outcome.answer || 'unknown'
-      }”. Answer all ten correctly to claim the Pass Word.`;
-      this.el.resultCodeWrap.hidden = true;
+      }”. Answer all ten correctly to clear the booth.`;
       this.el.resultAnswerWrap.hidden = true;
       this.el.resultPrimary.textContent = 'Retry from question 1';
-      this.el.resultSecondary.hidden = true;
       this.el.resultHome.hidden = false;
       this.refreshStageMeta();
       this.openDialog(this.el.resultDialog);
@@ -3787,28 +3435,24 @@ class PassHuntApp {
     this.el.resultKicker.textContent = 'BOOTH NOT CLEARED';
     this.el.resultTitle.textContent = 'Stage not cleared';
     this.el.resultText.textContent = 'Take another run at it, or move on to the next booth.';
-    this.el.resultCodeWrap.hidden = true;
     this.el.resultAnswerWrap.hidden = false;
     this.el.resultAnswer.textContent = outcome.answer.toUpperCase();
     this.el.resultPrimary.textContent = 'Try again';
-    this.el.resultSecondary.hidden = true;
     this.el.resultHome.hidden = false;
     this.refreshStageMeta();
     this.openDialog(this.el.resultDialog);
   }
 
-  renderCode(code) {
-    this.el.codeReveal.replaceChildren();
-    const word = document.createElement('span');
-    word.className = 'code-reveal__word';
-    word.textContent = code.toUpperCase();
-    this.el.codeReveal.append(word);
-    this.el.codeReveal.setAttribute('aria-label', `Your Pass Word: ${code}`);
-  }
-
   handleResultPrimary() {
     if (this.lobbyResult) {
       this.el.resultDialog.close();
+
+      if (this.activeStage && !this.activeStage.lobbyCode) {
+        this.lobbyResult = false;
+        this.focusScreen();
+        return;
+      }
+
       this.deactivateStageGames();
       this.activeStage = null;
       this.activeAttemptId = null;
@@ -3820,9 +3464,14 @@ class PassHuntApp {
 
     if (this.resultWon) {
       this.el.resultDialog.close();
+      this.abandonActiveAttempt();
       this.deactivateStageGames();
       this.activeStage = null;
-      this.startScanFlow();
+      this.activeAttemptId = null;
+      this.partyGameVersion = null;
+      this.partyGameStartedAt = null;
+      this.lobby.setGameWatching(false);
+      this.openLobby();
       return;
     }
 
@@ -3848,7 +3497,7 @@ class PassHuntApp {
     }
 
     this.el.resultPrimary.disabled = true;
-    this.el.resultPrimary.textContent = 'Checking in…';
+    this.el.resultPrimary.textContent = 'Starting…';
 
     const payload = await recordStageStart(this.player, this.activeStage);
 
@@ -3895,324 +3544,24 @@ class PassHuntApp {
     this.focusScreen();
   }
 
-  openPass(force = false) {
-    if (!this.authenticated || !this.player) {
-      this.openAuthDialog({ intent: 'home' });
-      return;
-    }
-
-    if (this.activeStage?.lobbyCode) {
-      this.leaveStageNow();
-      return;
-    }
-
-    if (!force && this.isStageRevealing()) {
-      this.showToast('Wait for the result to finish');
-      return;
-    }
-
-    if (!force && this.currentScreen === 'stage' && this.isStagePlaying()) {
-      this.showToast('Finish this booth to view your pass');
-      return;
-    }
-
-    this.abandonActiveAttempt();
-    this.closeAllDialogs();
-    this.deactivateStageGames();
-    this.activeStage = null;
-    this.navigate('pass');
-  }
-
-  renderPass() {
-    this.passToken += 1;
-    const allStages = stageList(this.progress);
-    const stages = allStages.slice(0, 5);
-    const hasCodes = allStages.length > 0;
-
-    this.el.passTicket.hidden = !hasCodes;
-    this.el.passEmpty.hidden = hasCodes;
-    this.el.passActions.hidden = !hasCodes;
-    this.el.passNote.hidden = !hasCodes;
-    this.el.passSentence.hidden = true;
-    this.el.passCertificate.hidden = true;
-    this.el.passCodes.replaceChildren();
-
-    if (this.el.passPrint) {
-      this.el.passPrint.disabled = true;
-    }
-
-    if (!hasCodes) {
-      this.el.passQrWrap.hidden = true;
-      this.el.passQr.removeAttribute('src');
-      return;
-    }
-
-    this.renderPassSentence(stages);
-
-    for (const stage of stages) {
-      const row = document.createElement('div');
-      row.className = 'pass-code';
-
-      const booth = document.createElement('span');
-      booth.className = 'pass-code__booth';
-      booth.textContent = stage.id;
-
-      const title = document.createElement('span');
-      title.className = 'pass-code__title';
-      title.textContent = stage.title || `Pass Hunt ${stage.id}`;
-
-      const code = document.createElement('strong');
-      code.className = 'pass-code__code';
-      code.textContent = stage.code;
-
-      row.append(booth, title, code);
-      this.el.passCodes.append(row);
-    }
-
-    this.el.passPlayer.textContent = this.player?.name || 'Guest';
-    this.el.passSerial.textContent = passSerial(stages);
-    this.el.passCount.textContent = `${stages.length} ${stages.length === 1 ? 'WORD' : 'WORDS'}`;
-    this.loadPassQr(stages);
-  }
-
-  getPassWords(stages = stageList(this.progress)) {
-    const collected = stages
-      .slice(0, 5)
-      .map((stage) => String(stage?.code ?? '').trim().toLowerCase())
-      .filter(Boolean);
-
-    if (collected.length < 5) {
-      return collected;
-    }
-
-    return normalizePassPhrase(this.player?.passPhrase) ?? collected;
-  }
-
-  renderPassSentence(stages) {
-    const words = this.getPassWords(stages);
-    const enough = words.length === 5;
-    const verified = Boolean(this.progress.verified) && enough;
-
-    this.el.passSentence.hidden = !enough;
-    this.el.passSentenceWords.replaceChildren();
-
-    for (const word of words) {
-      const chip = document.createElement('span');
-      chip.className = 'pass-word-chip';
-      chip.textContent = word;
-      this.el.passSentenceWords.append(chip);
-    }
-
-    this.el.passSentenceError.textContent = '';
-    this.el.passSentenceInput.removeAttribute('aria-invalid');
-    this.el.passSentenceInput.value = '';
-    this.el.passSentenceSubmit.disabled = !enough;
-    this.el.passSentenceForm.hidden = !enough || verified;
-    this.el.passCertificate.hidden = !verified;
-    this.el.passSentenceStatus.classList.toggle('is-success', verified);
-    this.el.passSentenceStatus.classList.remove('is-error');
-    this.updateSentenceCount();
-
-    if (verified) {
-      if (!this.progress.verifiedAt) {
-        this.progress.verifiedAt = new Date().toISOString();
-        saveProgress(this.progress);
-      }
-
-      this.el.passSentenceStatus.textContent = 'Sentence verified. Your certificate is ready.';
-      this.renderCertificate(words);
-    } else if (enough) {
-      this.el.passSentenceStatus.textContent =
-        'Five Pass Words collected. Build the sentence in any order; punctuation is optional.';
-    }
-  }
-
-  updateSentenceCount() {
-    const count = (this.el.passSentenceInput.value.match(/[a-z]+/gi) ?? []).length;
-
-    this.el.passSentenceCount.textContent = `${count} of 5 words`;
-    this.el.passSentenceCount.classList.toggle('is-complete', count === 5);
-    this.el.passSentenceCount.classList.toggle('is-over', count > 5);
-  }
-
-  handleSentenceSubmit(event) {
-    event.preventDefault();
-    const stages = stageList(this.progress).slice(0, 5);
-    const words = this.getPassWords(stages);
-
-    if (words.length !== 5) {
-      return;
-    }
-
-    if (sentenceMatches(words, this.el.passSentenceInput.value)) {
-      this.progress.verified = true;
-      this.progress.verifiedAt = this.progress.verifiedAt || new Date().toISOString();
-      saveProgress(this.progress);
-      this.renderPassSentence(stages);
-      this.showToast('Certificate ready');
-      const reduceMotion =
-        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-      window.requestAnimationFrame(() => {
-        this.el.passCertificate.scrollIntoView({
-          behavior: reduceMotion ? 'auto' : 'smooth',
-          block: 'center',
-        });
-      });
-      return;
-    }
-
-    const typed = (this.el.passSentenceInput.value.match(/[a-z]+/gi) ?? []).length;
-    this.el.passSentenceError.textContent =
-      typed === 5
-        ? 'Those words do not match your five Pass Words. Check the words and try again.'
-        : `Add exactly five words. You wrote ${typed}.`;
-    this.el.passSentenceInput.setAttribute('aria-invalid', 'true');
-    this.el.passSentenceStatus.classList.add('is-error');
-    this.el.passSentenceInput.focus();
-  }
-
-  async renderCertificate(words = this.getPassWords()) {
-    if (!this.progress.verified || words.length !== 5) {
-      return false;
-    }
-
-    const token = ++this.certificateToken;
-    const stages = stageList(this.progress).slice(0, 5);
-    const serial = passSerial(stages);
-    const name = this.player?.name || 'Hunter';
-    const issuedAt = new Date(this.progress.verifiedAt || Date.now());
-    const date = Number.isNaN(issuedAt.getTime()) ? new Date() : issuedAt;
-    const dateLabel = new Intl.DateTimeFormat('en-US', {
-      month: 'long',
-      day: 'numeric',
-      year: 'numeric',
-    }).format(date);
-
-    this.el.passCertificateCopy.textContent = `Solo certificate issued to ${name} by Pass Hunt on ${dateLabel}.`;
-    this.el.passCertificateCanvas.setAttribute(
-      'aria-label',
-      `Pass Hunt solo completion certificate for ${name}, issued ${dateLabel}`,
-    );
-
-    try {
-      await drawCertificate(this.el.passCertificateCanvas, {
-        name,
-        date,
-        serial,
-        words,
-        mode: 'solo',
-      });
-    } catch {
-      if (token === this.certificateToken) {
-        this.el.passCertificate.hidden = true;
-        this.showToast('The certificate could not be drawn on this device.');
-      }
-
-      return false;
-    }
-
-    return token === this.certificateToken;
-  }
-
-  async handleCertificateDownload() {
-    const stages = stageList(this.progress).slice(0, 5);
-    const words = this.getPassWords(stages);
-
-    if (!this.progress.verified || words.length !== 5) {
-      return;
-    }
-
-    try {
-      if (!(await this.renderCertificate(words))) {
-        throw new Error('The certificate is not ready.');
-      }
-
-      await downloadCertificate(
-        this.el.passCertificateCanvas,
-        certificateFileName(passSerial(stages, 'solo'), 'solo'),
-      );
-      this.showToast('Certificate downloaded');
-    } catch {
-      this.showToast('The certificate could not be downloaded.');
-    }
-  }
-
-  async loadPassQr(stages) {
-    const token = this.passToken;
-    this.el.passQrWrap.hidden = false;
-    this.el.passQrWrap.classList.add('is-loading');
-    this.el.passQr.removeAttribute('src');
-
-    if (this.el.passPrint) {
-      this.el.passPrint.disabled = true;
-    }
-
-    try {
-      const url = await makeQrDataUrl(createPassPayload(stages), {
-        cellSize: 5,
-        margin: 4,
-      });
-
-      if (token !== this.passToken) {
-        return;
-      }
-
-      this.el.passQr.src = url;
-
-      try {
-        await this.el.passQr.decode();
-      } catch {
-        // Some browsers cannot decode data URLs; print still works once the image loads.
-      }
-
-      if (token !== this.passToken) {
-        return;
-      }
-
-      this.el.passQrWrap.classList.remove('is-loading');
-
-      if (this.el.passPrint) {
-        this.el.passPrint.disabled = false;
-      }
-    } catch {
-      if (token !== this.passToken) {
-        return;
-      }
-
-      this.el.passQrWrap.classList.remove('is-loading');
-      this.el.passQrWrap.hidden = true;
-    }
-  }
-
   refreshProgress() {
-    const stages = this.authenticated ? stageList(this.progress) : [];
-    const count = Math.min(stages.length, 5);
+    this.updatePartyProgress(this.lobby?.state);
+    this.refreshStageMeta();
+  }
 
-    this.el.homeProgress.hidden = count === 0;
-    this.el.passCta.hidden = count === 0;
-    this.el.homeCodeCount.textContent = String(count);
-    this.el.passCtaCount.textContent = String(count);
-    this.el.stageCodeCount.textContent = String(count);
+  updatePartyProgress(lobby) {
+    if (!this.el.stageCodeCount || !this.el.stageCode) {
+      return;
+    }
+
+    const collected = Array.isArray(lobby?.collected) ? lobby.collected.length : 0;
+    const required = Number(lobby?.wordsRequired) || 5;
+
+    this.el.stageCodeCount.textContent = String(collected);
     this.el.stageCode.setAttribute(
       'aria-label',
-      count === 0
-        ? 'View your Pass Words'
-        : `View your ${count} saved Pass ${count === 1 ? 'Word' : 'Words'}`,
+      `Party pass: ${collected} of ${required} words collected`,
     );
-    this.el.homeCodeChips.replaceChildren();
-
-    for (const stage of stages.slice(0, 5)) {
-      const chip = document.createElement('span');
-      chip.className = 'code-chip';
-
-      const booth = document.createElement('span');
-      booth.textContent = stage.id;
-
-      chip.append(booth, document.createTextNode(stage.code));
-      this.el.homeCodeChips.append(chip);
-    }
-
-    this.refreshStageMeta();
   }
 
   refreshStageMeta() {
@@ -4493,8 +3842,8 @@ function takeOAuthError() {
 const HELP_CONTENT = Object.freeze({
   general: {
     kicker: 'THE RULES',
-    title: 'Find the words. Lets play.',
-    lead: 'Scan in and solve the challenge solo, or open Party mode to find one shared pass with your group.',
+    title: 'Find the words. Let’s play.',
+    lead: 'Join a party, scan a booth, and solve the shared challenge together. Each cleared booth adds one word to your party pass.',
   },
   wordle: {
     kicker: 'WORDLE BOOTH',

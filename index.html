@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Pass Hunt — scan each booth, solve the challenge, collect the Pass Words, and reveal the true pass."
+      content="Pass Hunt — gather a party, scan each booth, solve the shared challenge, and find your party's five-word pass."
     />
     <meta name="theme-color" content="#f5f5f1" />
     <title>Pass Hunt</title>
@@ -20,68 +20,7 @@
     />
     <link rel="stylesheet" href="css/styles.css" />
     <link rel="stylesheet" href="css/lingo.css" />
-    <script>
-      (() => {
-        document.documentElement.dataset.loading = 'true';
-
-        try {
-          const saved = localStorage.getItem('passhunt.theme');
-          const theme =
-            saved === 'light' || saved === 'dark'
-              ? saved
-              : matchMedia('(prefers-color-scheme: dark)').matches
-                ? 'dark'
-                : 'light';
-          document.documentElement.dataset.theme = theme;
-          document.documentElement.style.colorScheme = theme;
-          document.documentElement.dataset.sound =
-            localStorage.getItem('passhunt.sound') === 'off' ? 'off' : 'on';
-
-          const rawAppearance = localStorage.getItem('passhunt.appearance.v1');
-          const appearance = rawAppearance ? JSON.parse(rawAppearance) : null;
-          const families = ['default', 'serif', 'mono', 'rounded', 'condensed'];
-          const family = families.includes(appearance?.family) ? appearance.family : 'default';
-          const rawSize = Number(appearance?.size);
-          const size = Number.isFinite(rawSize)
-            ? Math.min(125, Math.max(85, Math.round(rawSize / 5) * 5))
-            : 100;
-          document.documentElement.dataset.fontFamily = family;
-          document.documentElement.dataset.fontBold = appearance?.bold ? 'on' : 'off';
-          document.documentElement.style.setProperty('--text-scale', String(size / 100));
-          if (/^#[0-9a-f]{6}$/i.test(appearance?.color || '')) {
-            document.documentElement.dataset.fontColor = 'custom';
-            document.documentElement.style.setProperty(
-              '--custom-text',
-              appearance.color.toLowerCase(),
-            );
-          }
-
-          const meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) {
-            meta.content = theme === 'dark' ? '#0b0b0b' : '#f5f5f1';
-          }
-        } catch {
-          document.documentElement.dataset.theme = 'light';
-          document.documentElement.style.colorScheme = 'light';
-          document.documentElement.dataset.sound = 'on';
-          document.documentElement.dataset.fontFamily = 'default';
-          document.documentElement.dataset.fontBold = 'off';
-          document.documentElement.style.setProperty('--text-scale', '1');
-        }
-      })();
-
-      window.setTimeout(() => {
-        if (document.documentElement.dataset.loading !== 'true') {
-          return;
-        }
-
-        document.documentElement.dataset.loading = 'false';
-        const loader = document.getElementById('loading-screen');
-        if (loader) {
-          loader.hidden = true;
-        }
-      }, 9000);
-    </script>
+    <script src="js/boot.js"></script>
     <script src="js/vendor/supabase.js?v=2.57.4"></script>
     <script type="module" src="js/main.js"></script>
     <noscript>
@@ -335,26 +274,9 @@
                 type="button"
                 data-action="open-lobby"
               >
-                <span>Party mode</span>
+                <span>Let's Play</span>
                 <svg class="icon"><use href="#icon-arrow-right"></use></svg>
               </button>
-              <button
-                class="button button--quiet home-pass-link"
-                type="button"
-                data-action="open-pass"
-                data-pass-cta
-                hidden
-              >
-                View pass <span class="count" id="pass-cta-count">0</span>
-              </button>
-            </div>
-
-            <div class="home-progress" id="home-progress" hidden>
-              <div class="home-progress__head">
-                <span>PASS WORDS COLLECTED</span>
-                <strong id="home-code-count">0</strong>
-              </div>
-              <div class="code-chips" id="home-code-chips"></div>
             </div>
           </div>
 
@@ -452,8 +374,6 @@
         <footer class="home-foot">
           <span class="home-foot__note">EST. 2026 · PASS HUNT</span>
           <nav class="home-foot__nav" aria-label="More">
-            <!--<button type="button" data-action="open-help">How it works</button>
-            <button type="button" data-action="open-pass">Your pass</button>-->
             <a
               class="footer"
               href="https://mavsolutions.com.my"
@@ -483,7 +403,7 @@
             <svg class="icon"><use href="#icon-arrow-left"></use></svg>
           </button>
           <div class="bar__title">
-            <span>BOOTH CHECK-IN</span>
+            <span>BOOTH SCAN</span>
             <strong id="scan-title">Scan a booth</strong>
           </div>
           <button
@@ -501,17 +421,9 @@
             <p class="eyebrow">#1 SCAN</p>
             <h1>Point at the booth QR</h1>
             <p>Line the code up inside the frame. It opens the games automatically.</p>
-            <p class="scan__notice" id="scan-photo-notice">
-              Starting the camera also takes a check-in photo for event security. Event staff
-              can see it with your name, phone, and approximate location.
-            </p>
           </div>
 
           <div class="scanner" id="scanner" data-scanner-state="idle">
-            <span class="scanner__checkin" id="scanner-checkin" hidden>
-              CHECK-IN PHOTO
-              <strong id="scanner-checkin-count">2</strong>
-            </span>
             <video
               class="scanner__video"
               id="scanner-video"
@@ -583,7 +495,7 @@
             <svg class="icon"><use href="#icon-arrow-left"></use></svg>
           </button>
           <div class="bar__title">
-            <span>PARTY MODE</span>
+            <span>PARTY PLAY</span>
             <strong id="lobby-title">Play together</strong>
           </div>
           <button
@@ -731,6 +643,17 @@
                 <h2 id="lobby-words-title">Party pass</h2>
                 <span id="lobby-word-count">0 / 5 words</span>
               </div>
+              <div
+                class="lobby-pass-meter"
+                id="lobby-pass-meter"
+                role="progressbar"
+                aria-label="Party pass progress"
+                aria-valuemin="0"
+                aria-valuemax="5"
+                aria-valuenow="0"
+              >
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
               <ol class="lobby-words__list" id="lobby-words"></ol>
               <p class="lobby-words__note" id="lobby-words-note">
                 Each cleared booth adds one word to the party pass.
@@ -797,16 +720,15 @@
             <strong id="stage-title">Pass Hunt</strong>
           </div>
           <div class="stage-bar__actions">
-            <button
+            <div
               class="stage-code"
-              type="button"
-              data-action="open-pass"
               id="stage-code"
-              aria-label="View your Pass Words"
+              role="status"
+              aria-label="Party pass: 0 of 5 words collected"
             >
               <span id="stage-code-count">0</span>
-              <small>WORDS</small>
-            </button>
+              <small>PARTY</small>
+            </div>
             <button
               class="icon-button"
               type="button"
@@ -1186,160 +1108,6 @@
         </main>
       </section>
 
-      <section
-        class="screen screen--pass"
-        data-screen="pass"
-        aria-labelledby="pass-title"
-        tabindex="-1"
-        hidden
-      >
-        <header class="bar">
-          <button
-            class="icon-button"
-            type="button"
-            data-action="go-home"
-            aria-label="Back to Pass Hunt"
-          >
-            <svg class="icon"><use href="#icon-arrow-left"></use></svg>
-          </button>
-          <div class="bar__title">
-            <span>THE HUNT</span>
-            <strong id="pass-title">Your pass</strong>
-          </div>
-          <button
-            class="icon-button theme-toggle"
-            type="button"
-            data-action="toggle-theme"
-            aria-label="Switch to dark mode"
-            aria-pressed="false"
-          >
-            <svg class="icon icon-sun"><use href="#icon-sun"></use></svg>
-            <svg class="icon icon-moon"><use href="#icon-moon"></use></svg>
-          </button>
-        </header>
-
-        <main class="pass">
-          <div class="pass__head">
-            <p class="eyebrow">END OF THE SOLO HUNT</p>
-            <h1>Present your solo pass</h1>
-            <p>
-              Every booth you clear adds a Pass Word. Collect all five, build the sentence,
-              and claim your solo certificate. Party certificates are issued in the party lobby.
-            </p>
-          </div>
-
-          <div class="pass-ticket" id="pass-ticket" hidden>
-            <div class="pass-ticket__top">
-              <div>
-                <span>PASS HUNT</span>
-                <strong>TRUE PASS</strong>
-              </div>
-              <span class="pass-ticket__year">2026</span>
-            </div>
-            <div class="pass-ticket__codes" id="pass-codes"></div>
-            <div class="pass-ticket__bottom">
-              <div class="pass-ticket__qr-wrap" id="pass-qr-wrap">
-                <img id="pass-qr" alt="Pass QR code" />
-              </div>
-              <div class="pass-ticket__meta">
-                <span>HUNTER</span>
-                <strong id="pass-player">Guest</strong>
-                <span>SERIAL</span>
-                <strong id="pass-serial">PH-S-000000</strong>
-                <span>WORDS</span>
-                <strong id="pass-count">0</strong>
-              </div>
-            </div>
-            <div class="pass-ticket__barcode" aria-hidden="true"></div>
-            <p class="pass-ticket__note">
-              Show this pass at the final gate to claim your reward.
-            </p>
-          </div>
-
-          <section
-            class="pass-sentence"
-            id="pass-sentence"
-            aria-labelledby="pass-sentence-title"
-            hidden
-          >
-            <p class="eyebrow">FINAL CHECK</p>
-            <h2 id="pass-sentence-title">Build the five-word sentence</h2>
-            <p class="pass-sentence__copy">
-              Use all five Pass Words from your cleared booths. Word order and punctuation do not
-              matter.
-            </p>
-            <div class="pass-sentence__words" id="pass-sentence-words"></div>
-            <form class="pass-sentence__form" id="pass-sentence-form" novalidate>
-              <label class="word-form__label" for="pass-sentence-input">Your sentence</label>
-              <textarea
-                class="pass-sentence__input"
-                id="pass-sentence-input"
-                rows="2"
-                maxlength="160"
-                autocomplete="off"
-                spellcheck="true"
-                placeholder="Write all five words here"
-                aria-describedby="pass-sentence-count pass-sentence-error"
-              ></textarea>
-              <p class="pass-sentence__count" id="pass-sentence-count">0 of 5 words</p>
-              <p class="word-form__error" id="pass-sentence-error" role="alert"></p>
-              <button class="button button--primary" id="pass-sentence-submit" type="submit">
-                Submit sentence
-              </button>
-            </form>
-            <p
-              class="pass-sentence__status"
-              id="pass-sentence-status"
-              role="status"
-              aria-live="polite"
-            ></p>
-            <div class="pass-certificate" id="pass-certificate" hidden>
-              <p class="eyebrow">SOLO CERTIFICATE</p>
-              <h3>Your solo pass is certified</h3>
-              <p class="pass-certificate__copy" id="pass-certificate-copy"></p>
-              <div class="pass-certificate__frame">
-                <canvas
-                  id="pass-certificate-canvas"
-                  width="1600"
-                  height="1131"
-                  role="img"
-                  aria-label="Pass Hunt solo completion certificate"
-                ></canvas>
-              </div>
-              <button
-                class="button button--primary"
-                type="button"
-                data-action="download-certificate"
-              >
-                <svg class="icon"><use href="#icon-download"></use></svg>
-                Download solo certificate
-              </button>
-            </div>
-          </section>
-
-          <div class="pass-empty" id="pass-empty">
-            <span class="pass-empty__icon">
-              <svg class="icon"><use href="#icon-ticket"></use></svg>
-            </span>
-            <h2>No Pass Words yet</h2>
-            <p>Scan your first booth to start the hunt.</p>
-            <button class="button button--primary" type="button" data-action="scan">
-              Scan a booth
-            </button>
-          </div>
-
-          <div class="pass__actions" id="pass-actions" hidden>
-            <button class="button button--primary" type="button" data-action="scan">
-              Scan another booth
-            </button>
-            <button class="button button--secondary" type="button" data-action="print-pass">
-              <svg class="icon"><use href="#icon-print"></use></svg>
-              Print pass
-            </button>
-          </div>
-          <p class="pass__note" id="pass-note">Pass Words are saved to your account and cached on this device.</p>
-        </main>
-      </section>
     </div>
 
     <div class="party-launch" id="party-launch" hidden>
@@ -1350,7 +1118,7 @@
         aria-labelledby="party-launch-title"
         aria-describedby="party-launch-copy"
       >
-        <p class="eyebrow">PARTY MODE · SHARED GAME</p>
+        <p class="eyebrow">PARTY PASS · SHARED GAME</p>
         <h2 id="party-launch-title">Get ready</h2>
         <p class="party-launch__copy" id="party-launch-copy">
           Your party is opening the shared board.
@@ -1792,14 +1560,14 @@
       <div class="welcome">
         <div class="welcome__top">
           <span class="chip" id="welcome-booth">BOOTH W1</span>
-          <span class="chip chip--ghost" id="welcome-status">CHECKED IN</span>
+          <span class="chip chip--ghost" id="welcome-status">READY</span>
         </div>
         <span class="welcome__mark">
           <svg class="icon"><use href="#icon-scan"></use></svg>
         </span>
         <h2 id="welcome-title">Welcome to the Pass Hunt</h2>
         <p class="welcome__copy" id="welcome-copy">
-          You’re checked in. Solve the challenge to collect your Pass Word.
+          Solve the challenge to record this booth for the host.
         </p>
         <div class="welcome__meta">
           <span id="welcome-stage-name">Pass Hunt</span>
@@ -1807,9 +1575,6 @@
         </div>
         <button class="button button--primary" id="welcome-start" type="button">
           Start the word
-        </button>
-        <button class="button button--secondary" id="welcome-pass" type="button" hidden>
-          View your pass
         </button>
         <button class="button button--quiet" id="welcome-leave" type="button">
           Leave this booth
@@ -1826,20 +1591,6 @@
         <h2 class="result__title" id="result-title">Stage cleared</h2>
         <p class="result__text" id="result-text"></p>
 
-        <div class="code-card" id="result-code-wrap">
-          <span class="code-card__label">YOUR PASS WORD</span>
-          <div
-            class="code-reveal"
-            id="code-reveal"
-            role="img"
-            aria-label="Your Pass Word"
-          ></div>
-          <button class="copy-button" type="button" data-action="copy-code">
-            <svg class="icon"><use href="#icon-copy"></use></svg>
-            <span class="copy-button__label">Copy Pass Word</span>
-          </button>
-        </div>
-
         <div class="result__answer" id="result-answer-wrap" hidden>
           <span>THE WORD WAS</span>
           <strong id="result-answer"></strong>
@@ -1848,9 +1599,6 @@
         <div class="result__actions">
           <button class="button button--primary" id="result-primary" type="button">
             Scan next booth
-          </button>
-          <button class="button button--secondary" id="result-secondary" type="button">
-            View pass
           </button>
           <button class="button button--quiet" id="result-home" type="button">Back home</button>
         </div>
@@ -1894,7 +1642,7 @@
       tabindex="-1"
     >
       <div class="auth">
-        <p class="eyebrow">PLAYER CHECK-IN</p>
+        <p class="eyebrow">PLAYER SIGN-IN</p>
         <h2 class="modal__title" id="auth-title">Join the hunt</h2>
         <p class="auth__copy">
           Sign in with Google, or use your email and password.
@@ -2067,9 +1815,6 @@
             tabindex="-1"
             aria-hidden="true"
           />
-          <button class="button button--secondary" id="profile-checkin" type="button">
-            Event check-in
-          </button>
           <button class="button button--danger" id="profile-reset" type="button">
             Start fresh
           </button>
@@ -2077,85 +1822,6 @@
             Log out
           </button>
         </div>
-      </div>
-    </dialog>
-
-    <dialog
-      class="modal modal--compact"
-      id="checkin-dialog"
-      aria-labelledby="checkin-title"
-      tabindex="-1"
-    >
-      <button class="modal__close" type="button" data-close-modal aria-label="Close">
-        <svg class="icon"><use href="#icon-x"></use></svg>
-      </button>
-      <div class="checkin-card">
-        <p class="eyebrow">EVENT CHECK-IN</p>
-        <h2 class="modal__title" id="checkin-title">Help the host verify you</h2>
-        <p class="checkin-card__copy">
-          The host can see your account name, email, phone number, IP address, and approximate
-          location. Location is optional and only shared when you press the button below. A
-          check-in photo is captured when you start the QR camera and is shown only to event
-          staff.
-        </p>
-        <label class="field">
-          <span class="field__label">Full name</span>
-          <input
-            class="word-form__input"
-            id="checkin-full-name"
-            type="text"
-            autocomplete="name"
-            maxlength="80"
-            placeholder="Your real full name"
-          />
-        </label>
-        <label class="field">
-          <span class="field__label">Gmail address</span>
-          <input
-            class="word-form__input"
-            id="checkin-gmail"
-            type="email"
-            autocomplete="email"
-            maxlength="120"
-            placeholder="you@gmail.com"
-          />
-        </label>
-        <label class="field">
-          <span class="field__label">Gmail display name</span>
-          <input
-            class="word-form__input"
-            id="checkin-gmail-name"
-            type="text"
-            autocomplete="name"
-            maxlength="80"
-            placeholder="Name on your Google account"
-          />
-        </label>
-        <label class="field">
-          <span class="field__label">Phone number</span>
-          <input
-            class="word-form__input"
-            id="checkin-phone"
-            type="tel"
-            inputmode="tel"
-            autocomplete="tel"
-            maxlength="24"
-            placeholder="+1 555 123 4567"
-          />
-        </label>
-        <button class="button button--secondary" id="checkin-location" type="button">
-          Use my current location
-        </button>
-        <p class="checkin-card__status" id="checkin-location-status" role="status">
-          Location not shared yet.
-        </p>
-        <p class="word-form__error" id="checkin-status" role="alert"></p>
-        <button class="button button--primary" id="checkin-save" type="button">
-          Save check-in
-        </button>
-        <button class="button button--quiet" id="checkin-skip" type="button">
-          Not now
-        </button>
       </div>
     </dialog>
 
@@ -2243,10 +1909,10 @@
       </button>
       <div class="confirm">
         <p class="eyebrow">START FRESH</p>
-        <h2 class="modal__title" id="reset-title">Delete your Pass Words?</h2>
+        <h2 class="modal__title" id="reset-title">Delete your hunt progress?</h2>
         <p class="confirm__copy">
-          This removes every booth clear and Pass Word from your account and creates a new
-          Pass sentence. Your profile, picture, and login stay the same. This cannot be undone.
+          This removes every recorded booth clear from your account. Your profile, picture,
+          party memberships, and login stay the same. This cannot be undone.
         </p>
         <p class="word-form__error" id="reset-status" role="alert"></p>
         <button class="button button--danger" id="reset-confirm" type="button">

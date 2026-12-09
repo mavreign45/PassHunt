@@ -95,13 +95,6 @@ export async function savePassPhrase(words) {
   });
 }
 
-export async function saveCheckin({ phone, location = null } = {}) {
-  return authRequest('/api/profile/checkin', {
-    method: 'POST',
-    body: { phone, location },
-  });
-}
-
 export async function resetPlayerProgress() {
   return authRequest('/api/profile/reset', {
     method: 'POST',
