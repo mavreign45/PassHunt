@@ -741,33 +741,35 @@ export class CrosswordGame {
       return;
     }
 
+    const active = this.activeSlot();
     this.entries[row][column] = letter;
     this.refreshWrongCells();
 
-    const attempted = this.puzzle.slots.filter(
-      (slot) =>
-        !this.solvedSlots.has(slotKey(slot.direction, slot.number)) &&
-        slot.cells.some((cell) => cell.row === row && cell.column === column) &&
-        slot.cells.every((cell) => this.entries[cell.row][cell.column]),
-    );
-
-    if (!attempted.length) {
-      const slot = this.activeSlot();
-
-      if (slot) {
-        const open = slot.cells.filter((cell) => !this.entries[cell.row][cell.column]).length;
-        this.setMessage(
-          `${open} ${open === 1 ? 'square' : 'squares'} left in this word. Your turn ends when it is complete.`,
-        );
-        this.advanceInSlot(slot);
-      }
-
+    if (!active) {
       this.render();
       return;
     }
 
+    // Judge only the word this player is filling. A crossing word may already
+    // be complete but wrong, and must not turn a valid correction into a
+    // mistake.
+    const activeComplete = active.cells.every(
+      (cell) => this.entries[cell.row][cell.column],
+    );
+
+    if (!activeComplete) {
+      const open = active.cells.filter(
+        (cell) => !this.entries[cell.row][cell.column],
+      ).length;
+      this.setMessage(
+        `${open} ${open === 1 ? 'square' : 'squares'} left in this word. Your turn ends when it is complete.`,
+      );
+      this.advanceInSlot(active);
+      return;
+    }
+
     const solved = this.checkSolvedSlots();
-    const correct = solved.length === attempted.length;
+    const correct = this.solvedSlots.has(slotKey(active.direction, active.number));
     this.checked = true;
     this.refreshWrongCells();
     this.partyCanPlay = false;
