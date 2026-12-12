@@ -109,10 +109,10 @@ export class ZipGame {
     return this.active && !this.solved;
   }
 
-  start(stage) {
+  start(stage, { puzzle = null } = {}) {
     this.stage = stage;
-    this.answerWord = stage.word.toUpperCase();
-    this.puzzle = createZipPuzzle(stage.word, stage.booth);
+    this.answerWord = stage.word ? String(stage.word).toUpperCase() : '';
+    this.puzzle = puzzle ?? createZipPuzzle(stage.word, stage.booth);
     this.active = true;
     this.solved = false;
     this.drawing = false;
@@ -142,7 +142,7 @@ export class ZipGame {
     this.hintText.hidden = true;
     this.hintButton.disabled = false;
     this.hintButton.textContent = 'Hint';
-    this.instructions.textContent = `Start at the green letter. Fill every cell with one path. The ${this.answerWord.length} checkpoint letters must spell an English word.`;
+    this.instructions.textContent = `Start at the green letter. Fill every cell with one path. The ${this.puzzle.checkpoints.size} checkpoint letters must spell an English word.`;
     this.board.replaceChildren();
 
     for (let row = 0; row < SIZE; row += 1) {
@@ -193,8 +193,16 @@ export class ZipGame {
       booth: shared.booth,
       category: shared.category || '',
     };
+    const publicPuzzle =
+      shared.puzzle && shared.puzzle.public
+        ? {
+            public: true,
+            startCell: shared.puzzle.startCell,
+            checkpoints: new Map(shared.puzzle.checkpoints),
+          }
+        : null;
 
-    this.start(stage);
+    this.start(stage, { puzzle: publicPuzzle });
     this.partyMode = true;
     this.partyOnMove = onMove;
     this.partyState = null;
@@ -244,10 +252,17 @@ export class ZipGame {
       return;
     }
 
-    if (
-      String(state.word || '').toUpperCase() !== this.answerWord ||
-      String(state.booth || '').toUpperCase() !== String(this.stage?.booth || '').toUpperCase()
-    ) {
+    const samePuzzle =
+      state.puzzle && state.puzzle.public
+        ? Boolean(this.puzzle) &&
+          this.puzzle.startCell === state.puzzle.startCell &&
+          JSON.stringify([...this.puzzle.checkpoints.entries()]) ===
+            JSON.stringify(state.puzzle.checkpoints)
+        : String(state.word || '').toUpperCase() === this.answerWord &&
+          String(state.booth || '').toUpperCase() ===
+            String(this.stage?.booth || '').toUpperCase();
+
+    if (!samePuzzle) {
       this.startParty(state, { canPlay, onMove: this.partyOnMove });
       return;
     }
@@ -618,7 +633,6 @@ export class ZipGame {
 
     if (this.partyMode) {
       if (this.path.length === CELL_COUNT) {
-        this.evaluatePartyPath();
         this.emitPartyTurn();
       } else if (this.reachedNewCheckpoint()) {
         this.emitPartyTurn();
@@ -696,8 +710,8 @@ export class ZipGame {
     this.partyState = state;
     this.update();
     this.partyOnMove?.({
-      state,
-      status: state?.status || 'playing',
+      move: { type: 'path', path: [...this.path] },
+      status: 'playing',
     });
   }
 

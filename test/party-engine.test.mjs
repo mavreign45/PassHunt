@@ -172,3 +172,107 @@ test('expectedPassWord follows the next unused phrase word', () => {
   assert.equal(expectedPassWord([], 'P', phrase), 'alpha');
   assert.equal(expectedPassWord(attempts, 'other', phrase), 'alpha');
 });
+
+const { partyPublicState } = await import('../lib/party-games.mjs');
+
+test('wordle: a guess move is scored by the server', () => {
+  const state = createPartyState('wordle', {});
+  const answer = state.answer;
+  const win = applyPartyMove('wordle', state, { type: 'guess', word: answer });
+  assert.equal(win.status, 'won');
+  assert.equal(win.state.guesses.length, 1);
+  assert.equal(win.state.guesses[0].result.every((value) => value === 'correct'), true);
+
+  const unknown = applyPartyMove('wordle', state, { type: 'guess', word: 'zzzzz' });
+  assert.ok(unknown.error);
+});
+
+test('wordle: the public state hides the answer', () => {
+  const state = createPartyState('wordle', {});
+  const pub = partyPublicState('wordle', state);
+  assert.equal(pub.answer, undefined);
+  assert.deepEqual(pub.guesses, []);
+  assert.equal(pub.status, 'playing');
+});
+
+test('zip: the public state hides the word and a path move wins', () => {
+  const state = createPartyState('zip', { booth: 'W1', letters: 5 });
+  const puzzle = createZipPuzzle(state.word, state.booth);
+  const pub = partyPublicState('zip', state);
+
+  assert.equal(pub.word, undefined);
+  assert.equal(pub.puzzle.public, true);
+  assert.equal(pub.puzzle.checkpoints.length, puzzle.checkpoints.size);
+
+  const win = applyPartyMove('zip', state, { type: 'path', path: puzzle.solutionPath });
+  assert.equal(win.status, 'won');
+  assert.equal(win.state.path.length, 25);
+});
+
+test('crossword: the public puzzle hides every answer', () => {
+  const state = createPartyState('crossword', {});
+  const pub = partyPublicState('crossword', state);
+
+  assert.equal(pub.puzzle.public, true);
+  assert.equal(pub.puzzle.slots[0].answer, undefined);
+  assert.equal(typeof pub.puzzle.grid[0][0], 'boolean');
+});
+
+function wrongWordEntries(state) {
+  const entries = state.puzzle.grid.map((row) => row.map(() => ''));
+  const slot = state.puzzle.slots[0];
+
+  for (const cell of slot.cells) {
+    const answer = state.puzzle.grid[cell.row][cell.column];
+    entries[cell.row][cell.column] = answer === 'Z' ? 'Y' : 'Z';
+  }
+
+  return { entries, slot };
+}
+
+test('crossword: a newly wrong word counts a mistake and clears its letters', () => {
+  const state = createPartyState('crossword', {});
+  const { entries, slot } = wrongWordEntries(state);
+  const result = applyPartyMove('crossword', state, { type: 'entries', entries });
+
+  assert.equal(result.status, 'playing');
+  assert.equal(result.holdTurn, false);
+  assert.equal(result.state.mistakes, 1);
+  assert.equal(result.state.wrong.length, 0);
+  assert.equal(result.state.entries[slot.cells[0].row][slot.cells[0].column], '');
+});
+
+test('crossword: a still-wrong correction holds the turn without a mistake', () => {
+  const state = createPartyState('crossword', {});
+  const { entries, slot } = wrongWordEntries(state);
+  const previous = { ...state, entries, mistakes: 0, locked: [], checked: true };
+  const submitted = entries.map((row) => [...row]);
+  const first = slot.cells[0];
+  const current = submitted[first.row][first.column];
+  submitted[first.row][first.column] = current === 'Y' ? 'W' : 'Y';
+
+  const held = applyPartyMove('crossword', previous, {
+    type: 'entries',
+    entries: submitted,
+  });
+
+  assert.equal(held.holdTurn, true);
+  assert.equal(held.state.mistakes, 0);
+  assert.ok(held.state.wrong.length > 0);
+});
+
+test('crossword: pressing enter on a wrong word costs a mistake and clears it', () => {
+  const state = createPartyState('crossword', {});
+  const { entries, slot } = wrongWordEntries(state);
+  const previous = { ...state, entries, mistakes: 0, locked: [], checked: true };
+
+  const forced = applyPartyMove('crossword', previous, {
+    type: 'entries',
+    entries,
+    force: true,
+  });
+
+  assert.equal(forced.holdTurn, false);
+  assert.equal(forced.state.mistakes, 1);
+  assert.equal(forced.state.entries[slot.cells[0].row][slot.cells[0].column], '');
+});

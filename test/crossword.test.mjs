@@ -143,7 +143,7 @@ test('party: letters within an unfinished word neither send a move nor end the t
   assert.equal(game.selection.column, slot.cells[3].column, 'selection advances to the open square');
 });
 
-test('party: a completed correct word sends one playing move and locks the word', () => {
+test('party: a completed word sends one entries move and waits for the server', () => {
   const moves = [];
   const { game, puzzle } = startParty((move) => moves.push(move));
   const slot = slotByAnswer(puzzle, 'MARS');
@@ -151,13 +151,16 @@ test('party: a completed correct word sends one playing move and locks the word'
   typeLetters(game, slot);
 
   assert.equal(moves.length, 1);
-  assert.equal(moves[0].status, 'playing');
+  assert.equal(moves[0].move.type, 'entries');
+  assert.equal(
+    moves[0].move.entries[slot.cells[0].row][slot.cells[0].column],
+    slot.answer[0],
+  );
   assert.equal(game.partyCanPlay, false);
-  assert.equal(game.solvedSlots.has(`${slot.direction}:${slot.number}`), true);
-  assert.equal(game.mistakes, 0);
+  assert.equal(game.solvedSlots.size, 0, 'the server decides the lock');
 });
 
-test('party: a completed wrong word ends the turn and counts one mistake', () => {
+test('party: a wrong word is sent for the server to judge', () => {
   const moves = [];
   const { game, puzzle } = startParty((move) => moves.push(move));
   const slot = slotByAnswer(puzzle, 'MARS');
@@ -165,29 +168,9 @@ test('party: a completed wrong word ends the turn and counts one mistake', () =>
   typeLetters(game, slot, 'MARZ');
 
   assert.equal(moves.length, 1);
-  assert.equal(moves[0].status, 'playing');
-  assert.equal(game.mistakes, 0);
-  assert.equal(game.totalMistakes, 1);
+  assert.equal(moves[0].move.type, 'entries');
+  assert.equal(game.mistakes, 0, 'mistakes are counted on the server');
   assert.equal(game.partyCanPlay, false);
-});
-
-test('party: a wrong word is not counted again when the next player completes a different word', () => {
-  const moves = [];
-  const { game, puzzle } = startParty((move) => moves.push(move));
-  const wrong = slotByAnswer(puzzle, 'MARS');
-  const next = slotByAnswer(puzzle, 'NET');
-
-  typeLetters(game, wrong, 'MARZ');
-  assert.equal(game.totalMistakes, 1);
-  assert.equal(game.mistakes, 0, 'the next player starts with a fresh try');
-
-  game.setPartyTurn(true);
-  typeLetters(game, next);
-
-  assert.equal(game.totalMistakes, 1, 'only words containing the newly typed square are judged');
-  assert.equal(game.mistakes, 0);
-  assert.equal(moves.length, 2);
-  assert.equal(moves.at(-1).status, 'playing');
 });
 
 test('party: input is ignored when it is not this player\'s turn', () => {
@@ -206,15 +189,32 @@ test('party: a locked square cannot be overwritten on a later turn', () => {
   const moves = [];
   const { game, puzzle } = startParty((move) => moves.push(move));
   const slot = slotByAnswer(puzzle, 'MARS');
+  const entries = puzzle.grid.map((row) => row.map(() => ''));
 
-  typeLetters(game, slot);
-  game.setPartyTurn(true);
+  for (const cell of slot.cells) {
+    entries[cell.row][cell.column] = puzzle.grid[cell.row][cell.column];
+  }
+
+  game.applyPartyState(
+    {
+      puzzle,
+      entries,
+      mistakes: 0,
+      checked: true,
+      wrong: [],
+      locked: slot.cells.map((cell) => `${cell.row}:${cell.column}`),
+      solvedSlots: [`${slot.direction}:${slot.number}`],
+      status: 'playing',
+    },
+    { canPlay: true },
+  );
+
   const first = slot.cells[0];
   game.selection = { row: first.row, column: first.column };
   game.enterLetter('Q');
 
   assert.equal(game.entries[first.row][first.column], 'M');
-  assert.equal(moves.length, 1, 'no extra move is sent for a locked square');
+  assert.equal(moves.length, 0);
 });
 
 test('party: applying a server state restores the board and keeps turn gating', () => {
@@ -235,35 +235,67 @@ test('party: applying a server state restores the board and keeps turn gating', 
   assert.equal(game.entries.flat().filter(Boolean).length, 0);
 });
 
-test('party: finishing the grid sends one move per word and a won move last, with no delay', () => {
+test('party: a server won state ends the game', () => {
   const moves = [];
   const { game, puzzle } = startParty((move) => moves.push(move));
+  const entries = puzzle.grid.map((row) => row.map((answer) => answer || ''));
+  const locked = [];
 
   for (const slot of puzzle.slots) {
-    game.setPartyTurn(true);
-    typeLetters(game, slot);
+    for (const cell of slot.cells) {
+      locked.push(`${cell.row}:${cell.column}`);
+    }
   }
+
+  game.applyPartyState(
+    {
+      puzzle,
+      entries,
+      mistakes: 0,
+      checked: true,
+      wrong: [],
+      locked,
+      solvedSlots: puzzle.slots.map((slot) => `${slot.direction}:${slot.number}`),
+      status: 'won',
+    },
+    { canPlay: false },
+  );
 
   assert.equal(game.solved, true);
   assert.equal(game.root.classList.contains('is-won'), true);
-  assert.equal(moves.length, puzzle.slots.length);
-  assert.equal(moves.at(-1).status, 'won');
-  assert.equal(moves.slice(0, -1).every((move) => move.status === 'playing'), true);
   assert.equal(game.partyCanPlay, false);
 });
 
-test('party: a won move carries the completed board', () => {
+test('party: a public puzzle without answers still renders', () => {
   const moves = [];
-  const { game, puzzle } = startParty((move) => moves.push(move));
+  const puzzle = createFallbackCrosswordPuzzle();
+  const publicPuzzle = {
+    public: true,
+    rows: puzzle.rows,
+    cols: puzzle.cols,
+    grid: puzzle.grid.map((row) => row.map(Boolean)),
+    numbers: puzzle.numbers,
+    slots: puzzle.slots.map(({ answer, ...slot }) => slot),
+  };
+  const game = new CrosswordGame({ onFinish: () => {} });
 
-  for (const slot of puzzle.slots) {
-    game.setPartyTurn(true);
-    typeLetters(game, slot);
-  }
+  game.startParty(
+    {
+      puzzle: publicPuzzle,
+      entries: publicPuzzle.grid.map((row) => row.map(() => '')),
+      mistakes: 0,
+      checked: false,
+      wrong: [],
+      locked: [],
+      solvedSlots: [],
+      status: 'playing',
+    },
+    { canPlay: true, onMove: (move) => moves.push(move) },
+  );
 
-  const won = moves.at(-1);
-  assert.equal(won.state.status, 'won');
-  assert.equal(won.state.entries.flat().filter(Boolean).length, puzzle.grid.flat().filter(Boolean).length);
+  assert.equal(game.puzzle.public, true);
+  assert.ok(game.cells.flat().filter(Boolean).length > 0);
+  assert.equal(game.puzzle.slots[0].answer, undefined);
 });
 
 test('solo: finishing the grid celebrates and reports the win immediately', () => {

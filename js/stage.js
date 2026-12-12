@@ -1,4 +1,4 @@
-import { Game, GAME_STATUS, evaluateGuess } from './game.js';
+import { Game, GAME_STATUS } from './game.js';
 import {
   GOOD_GIRL_PROTOCOL_MESSAGE,
   violatesGoodGirlProtocol,
@@ -70,8 +70,9 @@ export class StageGame {
       return;
     }
 
-    state = { ...state, answer: String(state.answer || '').toLowerCase() };
-    const answerChanged = state.answer !== this.partyAnswer;
+    const answer = String(state.answer || '').toLowerCase();
+    const answerChanged = Boolean(answer) && answer !== this.partyAnswer;
+    state = { ...state, answer };
 
     if (answerChanged || force || !this.partyState) {
       this.partyAnswer = state.answer;
@@ -293,51 +294,17 @@ export class StageGame {
       return;
     }
 
-    if (!VALID_GUESSES.has(word) && word !== state.answer) {
+    if (!VALID_GUESSES.has(word)) {
       this.view.shakeRow(state.guesses.length);
       this.view.showToast('Not in word list');
       return;
     }
 
-    const token = this.gameToken;
-    const answer = String(state.answer || '').toLowerCase();
-    const result = evaluateGuess(word, answer);
-    const nextState = {
-      ...state,
-      answer,
-      guesses: [...state.guesses, { word, result }],
-      status: word === answer ? 'won' : 'playing',
-    };
-
-    this.isRevealing = true;
+    // The server scores the guess and decides the win; the board redraws from
+    // the echoed state.
     this.partyCanPlay = false;
     this.partyTyped = '';
-    const rowIndex = state.guesses.length;
-
-    try {
-      await this.view.revealGuess(rowIndex, word, result);
-
-      if (!this.isCurrent(token)) {
-        return;
-      }
-
-      this.partyState = nextState;
-      this.renderPartyState();
-
-      if (nextState.status === 'won') {
-        this.view.playWinAnimation(rowIndex);
-      }
-
-      this.partyOnMove?.({
-        state: nextState,
-        status: nextState.status,
-        tries: nextState.guesses.length,
-      });
-    } finally {
-      if (token === this.gameToken) {
-        this.isRevealing = false;
-      }
-    }
+    this.partyOnMove?.({ move: { type: 'guess', word }, status: 'playing' });
   }
 
   async submitGuess() {

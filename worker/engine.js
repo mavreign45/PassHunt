@@ -1256,6 +1256,21 @@ export function moveLobbyGame(
     return { error: 409, message: adjudication.error };
   }
 
+  if (adjudication.holdTurn) {
+    lobby.game.state = adjudication.state;
+    lobby.game.status = 'playing';
+    lobby.game.version =
+      (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
+    lobby.game.lastMove = {
+      playerId,
+      name: turnPlayer.name,
+      at: now(),
+    };
+    lobby.game.deadline = Date.now() + PARTY_TURN_MS;
+    touchLobby(lobby);
+    return { lobby, status: 'playing', earnedWord: null };
+  }
+
   const nextState = adjudication.state;
   const nextStatus = adjudication.status === 'won' ? 'won' : 'playing';
 

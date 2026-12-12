@@ -87,7 +87,9 @@ export class CrosswordGame {
     this.cellSlots = new Map();
     this.clueButtons = new Map();
     this.puzzle =
-      puzzle && validateCrosswordPuzzle(puzzle) ? puzzle : this.createSafePuzzle();
+      puzzle && (puzzle.public || validateCrosswordPuzzle(puzzle))
+        ? puzzle
+        : this.createSafePuzzle();
     this.entries = this.puzzle.grid.map((row) => row.map(() => ''));
     this.buildCellSlots();
 
@@ -121,7 +123,7 @@ export class CrosswordGame {
 
   startParty(state, { canPlay = false, onMove = null } = {}) {
     const puzzle =
-      state?.puzzle && validateCrosswordPuzzle(state.puzzle)
+      state?.puzzle && (state.puzzle.public || validateCrosswordPuzzle(state.puzzle))
         ? state.puzzle
         : null;
 
@@ -167,7 +169,7 @@ export class CrosswordGame {
       !this.partyMode ||
       !state ||
       !state.puzzle ||
-      !validateCrosswordPuzzle(state.puzzle)
+      (!state.puzzle.public && !validateCrosswordPuzzle(state.puzzle))
     ) {
       return;
     }
@@ -218,7 +220,15 @@ export class CrosswordGame {
     if (this.solved) {
       this.setMessage('Crossword complete.', 'success');
     } else if (this.partyCanPlay) {
-      this.setMessage('Your turn: tap a square and enter one letter.');
+      if (this.checked && this.wrong.size) {
+        this.setMessage(
+          'Still not right — keep fixing this word, or press enter to check it.',
+          'error',
+        );
+      } else {
+        this.setMessage('Your turn: tap a square and enter one letter.');
+      }
+
       this.focus();
     } else {
       this.setMessage('Waiting for the next player.');
@@ -638,7 +648,7 @@ export class CrosswordGame {
         slot && this.solvedSlots.has(slotKey(slot.direction, slot.number));
 
       if (slot && complete && !solved) {
-        this.checkPartyWord(slot);
+        this.submitPartyEntries({ force: true });
         return;
       }
     }
@@ -766,20 +776,14 @@ export class CrosswordGame {
     }
 
     const active = this.activeSlot();
-    const wasComplete = active
-      ? active.cells.every((cell) => this.entries[cell.row][cell.column])
-      : false;
     this.entries[row][column] = letter;
-    this.refreshWrongCells();
+    this.wrong.delete(cellKey(row, column));
 
     if (!active) {
       this.render();
       return;
     }
 
-    // Judge only the word this player is filling. A crossing word may already
-    // be complete but wrong, and must not turn a valid correction into a
-    // mistake.
     const activeComplete = active.cells.every(
       (cell) => this.entries[cell.row][cell.column],
     );
@@ -795,12 +799,24 @@ export class CrosswordGame {
       return;
     }
 
-    if (wasComplete) {
-      this.checkPartyWord(active, { correction: true });
+    // The server judges the word and decides the turn.
+    this.submitPartyEntries();
+  }
+
+  submitPartyEntries({ force = false } = {}) {
+    if (!this.partyMode || !this.isPlaying) {
       return;
     }
 
-    this.checkPartyWord(active);
+    this.partyCanPlay = false;
+    this.partyOnMove?.({
+      move: {
+        type: 'entries',
+        entries: this.entries.map((row) => [...row]),
+        force,
+      },
+      status: 'playing',
+    });
   }
 
   checkPartyWord(slot, { correction = false } = {}) {
@@ -1029,7 +1045,12 @@ export class CrosswordGame {
   // Solo play marks wrong letters only when the grid is full. Between checks, a
   // red square clears as soon as it is corrected or erased.
   updateWrongAfterEdit(row, column) {
-    if (this.partyMode || this.isFull()) {
+    if (this.partyMode) {
+      this.wrong.delete(cellKey(row, column));
+      return;
+    }
+
+    if (this.isFull()) {
       this.refreshWrongCells();
       return;
     }
