@@ -63,7 +63,7 @@ import {
   stageList,
 } from './storage.js';
 const WIN_CELEBRATION_MS = 1000;
-const WORDLE_WIN_CELEBRATION_MS = 500;
+const WORDLE_WIN_CELEBRATION_MS = 1200;
 
 class PassHuntApp {
   constructor() {
@@ -1361,13 +1361,32 @@ class PassHuntApp {
     return true;
   }
 
-  handlePartyComplete(lobby, { earnedEntry = null } = {}) {
+  handlePartyComplete(lobby, { earnedEntry = null, delayed = false } = {}) {
     if (!lobby || this.winPopupPending) {
       return;
     }
 
     if (this.partyMovePending) {
       this.partyCompletePending = { lobby, earnedEntry };
+      return;
+    }
+
+    if (lobby.lastGame && !delayed) {
+      const token = (this.partyCompleteToken = (this.partyCompleteToken || 0) + 1);
+      window.setTimeout(() => {
+        if (token !== this.partyCompleteToken) {
+          return;
+        }
+
+        if (
+          !this.activeStage?.lobbyCode ||
+          this.activeStage.lobbyCode !== lobby.code
+        ) {
+          return;
+        }
+
+        this.handlePartyComplete(lobby, { earnedEntry, delayed: true });
+      }, 1200);
       return;
     }
 
@@ -1433,11 +1452,20 @@ class PassHuntApp {
           lobby.game,
           Boolean(lobby.viewer.isTurn) && !this.partyLaunching,
         );
-      } else if (
+      } else if (lobby.lastGame && this.partyGameVersion !== null) {
+        this.updatePartyTurnBar({ ...lobby, game: null });
+
+        if (this.partyGameVersion !== lobby.lastGame.version) {
+          this.applyPartyGameState(lobby.lastGame, false, { force: true });
+        }
+      }
+
+      if (
         this.partyGameVersion !== null &&
         !this.partyMovePending &&
         !this.winPopupPending &&
-        !this.lobbyResult
+        !this.lobbyResult &&
+        !lobby.lastGame
       ) {
         this.exitPartyStage(lobby);
       }

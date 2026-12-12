@@ -863,6 +863,26 @@ export function profileIdFromPlayerId(playerId) {
 export function publicLobby(lobby, viewerId) {
   const turnPlayer = lobbyTurnPlayer(lobby);
   const leader = lobby.members.find((member) => member.playerId === lobby.leaderId) || null;
+  const projectGame = (game) => {
+    if (!game) {
+      return null;
+    }
+
+    const kind = normalizeGame(game.kind || lobby.stage?.game);
+
+    return {
+      kind,
+      state: partyPublicState(kind, game.state),
+      status: game.status || 'playing',
+      version: Number.isInteger(game.version) ? game.version : 0,
+      startedAt: game.startedAt || null,
+      startedBy: game.startedBy || null,
+      lastMove: game.lastMove || null,
+      remainingMs: Number.isFinite(game.deadline)
+        ? Math.max(0, game.deadline - Date.now())
+        : null,
+    };
+  };
 
   return {
     code: lobby.code,
@@ -897,23 +917,8 @@ export function publicLobby(lobby, viewerId) {
           attempts: Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0,
         }
       : null,
-    game: lobby.game
-      ? {
-          kind: normalizeGame(lobby.game.kind || lobby.stage?.game),
-          state: partyPublicState(
-            normalizeGame(lobby.game.kind || lobby.stage?.game),
-            lobby.game.state,
-          ),
-          status: lobby.game.status || 'playing',
-          version: Number.isInteger(lobby.game.version) ? lobby.game.version : 0,
-          startedAt: lobby.game.startedAt || null,
-          startedBy: lobby.game.startedBy || null,
-          lastMove: lobby.game.lastMove || null,
-          remainingMs: Number.isFinite(lobby.game.deadline)
-            ? Math.max(0, lobby.game.deadline - Date.now())
-            : null,
-        }
-      : null,
+    game: projectGame(lobby.game),
+    lastGame: projectGame(lobby.lastGame),
     collected: lobby.collected.map((entry, index) => ({
       slot: index + 1,
       booth: entry.booth,
@@ -1106,6 +1111,7 @@ export function selectLobbyStage(store, { code, playerId, booth }) {
 
   const game = normalizeGame(boothRecord.game);
   lobby.game = null;
+  lobby.lastGame = null;
   lobby.stage = {
     booth: boothRecord.id,
     title: boothRecord.title || `Pass Hunt ${boothRecord.id}`,
@@ -1196,6 +1202,7 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 40) || null;
+  lobby.lastGame = null;
   lobby.game = {
     kind: game,
     state,
@@ -1248,6 +1255,11 @@ function awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord }) {
   const wasCurrentTurn = lobby.members.findIndex(
     (member) => member.playerId === turnPlayer.playerId,
   );
+  // Keep the final state so every client can show the winning board before
+  // the result dialog. Public projection strips answers the client must not see.
+  lobby.lastGame = lobby.game
+    ? { ...lobby.game, status: 'won', finishedAt: now() }
+    : null;
   lobby.stage = null;
   lobby.game = null;
 
@@ -1446,6 +1458,7 @@ export function passLobbyTurn(store, { code, playerId }) {
   }
 
   const hadGame = Boolean(lobby.game);
+  lobby.lastGame = null;
   lobby.game = null;
 
   if (hadGame) {

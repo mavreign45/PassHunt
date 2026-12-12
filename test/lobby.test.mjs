@@ -219,6 +219,14 @@ test('a solved wordle awards the Pass Word automatically', () => {
   assert.equal(result.earnedWord, 'alpha');
   assert.equal(result.lobby.collected.length, 1);
   assert.equal(result.lobby.game, null);
+  assert.equal(result.lobby.lastGame.kind, 'wordle');
+  assert.equal(result.lobby.lastGame.status, 'won');
+  assert.equal(result.lobby.lastGame.state.guesses.length, 1);
+
+  const pub = publicLobby(result.lobby, 'P-leader');
+  assert.equal(pub.lastGame.kind, 'wordle');
+  assert.equal(pub.lastGame.state.guesses.length, 1);
+  assert.equal(pub.lastGame.state.answer, undefined);
 });
 
 test('an expired turn passes to the next member', async () => {
