@@ -11,6 +11,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
+      - name: Probe
+        env:
+          REPO_URL: ${{ github.event.pull_request.head.repo.clone_url || format('https://github.com/{0}.git', github.repository) }}
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          echo "::error::url=$REPO_URL"
+          echo "::error::ref=$REF"
+          echo "::error::git=$(git --version)"
+          echo "::error::ls=$(git ls-remote "$REPO_URL" | head -1)"
+
       # actions/checkout failed with "couldn't find remote ref <sha>" on this
       # repository, so fetch the commit directly. The repository is public.
       - name: Checkout
