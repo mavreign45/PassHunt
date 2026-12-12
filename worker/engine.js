@@ -1,4 +1,16 @@
 import { sanitizeName } from './http.js';
+import {
+  PARTY_FIRST_TURN_MS,
+  PARTY_TURN_MS,
+  applyPartyMove,
+  applyPartyTimeout,
+  createPartyState,
+  expectedPassWord,
+  isPartyTurnExpired,
+  partyPublicState,
+  partyTries,
+  validatePartyState,
+} from '../lib/party-games.mjs';
 
 export const PASS_WORD_COUNT = 5;
 
@@ -573,7 +585,10 @@ export function recordGuess(store, { playerId, booth, word, attemptId }) {
   };
 }
 
-export function finishAttempt(store, { playerId, booth, won, code, tries, foundWord, attemptId }) {
+export function finishAttempt(
+  store,
+  { playerId, booth, won, code, tries, foundWord, attemptId, passPhrase },
+) {
   const player = upsertPlayer(store, playerId, '');
   const boothId = normalizeBooth(booth);
 
@@ -590,8 +605,38 @@ export function finishAttempt(store, { playerId, booth, won, code, tries, foundW
   const didWin = Boolean(won) || attempt.status === 'won';
 
   if (didWin) {
+    if (!(attempt.status === 'won' && attempt.code)) {
+      const submitted = normalizePassWord(code);
+      const cleared = store.attempts.find(
+        (candidate) =>
+          candidate !== attempt &&
+          candidate.playerId === player.id &&
+          candidate.booth === boothId &&
+          candidate.status === 'won' &&
+          candidate.code,
+      );
+
+      if (cleared) {
+        // Replaying a booth that is already on the pass keeps its word.
+        attempt.code = cleared.code;
+      } else {
+        const hasPhrase = Array.isArray(passPhrase) && passPhrase.length === 5;
+        const expected = hasPhrase
+          ? expectedPassWord(store.attempts, player.id, passPhrase)
+          : null;
+
+        if (hasPhrase && expected && submitted !== expected) {
+          return {
+            error: 409,
+            message: 'That Pass Word is not the next one for this player.',
+          };
+        }
+
+        attempt.code = (hasPhrase ? expected : submitted) || submitted || null;
+      }
+    }
+
     attempt.status = 'won';
-    attempt.code = normalizePassWord(code) || attempt.code || null;
     attempt.solvedWord =
       normalizeChallengeWord(foundWord, attempt.game) || attempt.solvedWord || null;
   } else {
@@ -765,12 +810,18 @@ export function publicLobby(lobby, viewerId) {
     game: lobby.game
       ? {
           kind: normalizeGame(lobby.game.kind || lobby.stage?.game),
-          state: lobby.game.state,
+          state: partyPublicState(
+            normalizeGame(lobby.game.kind || lobby.stage?.game),
+            lobby.game.state,
+          ),
           status: lobby.game.status || 'playing',
           version: Number.isInteger(lobby.game.version) ? lobby.game.version : 0,
           startedAt: lobby.game.startedAt || null,
           startedBy: lobby.game.startedBy || null,
           lastMove: lobby.game.lastMove || null,
+          remainingMs: Number.isFinite(lobby.game.deadline)
+            ? Math.max(0, lobby.game.deadline - Date.now())
+            : null,
         }
       : null,
     collected: lobby.collected.map((entry, index) => ({
@@ -990,10 +1041,8 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
     return { error: 410, message: 'That party is not accepting plays.' };
   }
 
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  if (!turnPlayer || turnPlayer.playerId !== playerId) {
-    return { error: 403, message: 'It is not your turn in this party.' };
+  if (lobby.leaderId !== playerId) {
+    return { error: 403, message: 'Only the party leader can start the shared game.' };
   }
 
   if (!lobby.stage) {
@@ -1004,27 +1053,24 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
     return { error: 409, message: 'This party game is already running.' };
   }
 
-  if (!isRecord(gameState)) {
-    return { error: 400, message: 'The shared game state is missing.' };
+  const game = normalizeGame(lobby.stage.game);
+
+  if (!isRecord(gameState) || !['wordle', 'zip', 'crossword', 'clownfish', 'lingo'].includes(game)) {
+    return { error: 400, message: 'That party game is not supported.' };
   }
 
-  const game = normalizeGame(lobby.stage.game);
-  let answer = null;
+  // The server builds the shared state, so answers never come from a client.
+  const state = createPartyState(game, {
+    booth: lobby.stage.booth,
+    letters: normalizeLetters(lobby.stage.letters),
+  });
 
-  if (LOBBY_CODE_WORDS.has(game)) {
-    answer = normalizeChallengeWord(word, game);
-
-    if (!answer) {
-      return { error: 400, message: 'That challenge word is not valid.' };
-    }
-
-    if (game === 'zip' && answer.length !== normalizeLetters(lobby.stage.letters)) {
-      return { error: 400, message: 'That ZIP challenge has the wrong word length.' };
-    }
+  if (!state) {
+    return { error: 400, message: 'That party game is not supported.' };
   }
 
   const timestamp = now();
-  lobby.stage.word = answer;
+  lobby.stage.word = null;
   lobby.stage.startedAt = lobby.stage.startedAt || timestamp;
   lobby.stage.startedBy = playerId;
   lobby.stage.attempts = (Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0) + 1;
@@ -1036,12 +1082,14 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
       .slice(0, 40) || null;
   lobby.game = {
     kind: game,
-    state: gameState,
+    state,
     status: 'playing',
     version: 1,
     startedAt: timestamp,
     startedBy: playerId,
     lastMove: null,
+    moves: 0,
+    deadline: Date.now() + PARTY_FIRST_TURN_MS,
   };
   touchLobby(lobby);
   return { lobby };
@@ -1128,12 +1176,46 @@ export function finishLobbyStage(store, { code, playerId, won, tries, foundWord 
     return { lobby, earnedWord: null };
   }
 
-  return awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord });
+  return {
+    error: 409,
+    message: 'The shared game decides the result. Play it through to earn the word.',
+  };
+}
+
+export { isPartyTurnExpired };
+
+// Applies a missed 15-second turn in place. Returns true when the lobby changed.
+export function expirePartyTurn(lobby) {
+  if (!isPartyTurnExpired(lobby)) {
+    return false;
+  }
+
+  const kind = normalizeGame(lobby.game.kind || lobby.stage?.game);
+  const result = applyPartyTimeout(kind, lobby.game.state);
+  const turnPlayer = lobbyTurnPlayer(lobby);
+
+  lobby.game.state = result.state;
+  lobby.game.status = result.status === 'won' ? 'won' : 'playing';
+  lobby.game.version =
+    (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
+  lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
+  lobby.game.lastMove = { playerId: null, name: 'Time', at: now() };
+  lobby.game.deadline = Date.now() + PARTY_TURN_MS;
+
+  if (lobby.members.length) {
+    const index = lobby.members.findIndex(
+      (member) => member.playerId === turnPlayer?.playerId,
+    );
+    lobby.turnIndex = ((index >= 0 ? index : lobby.turnIndex) + 1) % lobby.members.length;
+  }
+
+  touchLobby(lobby);
+  return true;
 }
 
 export function moveLobbyGame(
   store,
-  { code, playerId, version, state, status, tries, foundWord },
+  { code, playerId, version, state, move, status, tries, foundWord },
 ) {
   const lobby = findLobbyByCode(store, code);
 
@@ -1143,6 +1225,10 @@ export function moveLobbyGame(
 
   if (lobby.status !== 'active') {
     return { error: 410, message: 'That party is not accepting plays.' };
+  }
+
+  if (expirePartyTurn(lobby)) {
+    return { lobby, status: 'playing', earnedWord: null };
   }
 
   const turnPlayer = lobbyTurnPlayer(lobby);
@@ -1155,50 +1241,47 @@ export function moveLobbyGame(
     return { error: 409, message: 'No shared party game is running.' };
   }
 
-  if (!isRecord(state)) {
-    return { error: 400, message: 'The shared game state is not valid.' };
-  }
-
   if (Number(version) !== Number(lobby.game.version)) {
     return { error: 409, message: 'The party game moved on. Refreshing your board.' };
   }
 
-  const nextStatus = status === 'won' || status === 'lost' ? status : 'playing';
+  const kind = normalizeGame(lobby.game.kind || lobby.stage.game);
+  const adjudication = isRecord(move)
+    ? applyPartyMove(kind, lobby.game.state, move, { deadline: lobby.game.deadline })
+    : isRecord(state)
+      ? validatePartyState(kind, lobby.game.state, state)
+      : { error: 'The shared game move is missing.' };
 
-  if (nextStatus === 'won') {
-    const nextWord = lobby.passPhrase[lobby.collected.length];
-    const alreadyCleared = lobby.collected.some((entry) => entry.booth === lobby.stage.booth);
-
-    if (!alreadyCleared && !nextWord) {
-      return { error: 409, message: 'This party has no Pass Words left to earn.' };
-    }
+  if (adjudication.error) {
+    return { error: 409, message: adjudication.error };
   }
 
-  lobby.game.state = state;
+  const nextState = adjudication.state;
+  const nextStatus = adjudication.status === 'won' ? 'won' : 'playing';
+
+  lobby.game.state = nextState;
   lobby.game.status = nextStatus;
   lobby.game.version =
     (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
+  lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
   lobby.game.lastMove = {
     playerId,
     name: turnPlayer.name,
     at: now(),
   };
+  lobby.game.deadline =
+    nextStatus === 'playing' ? Date.now() + PARTY_TURN_MS : null;
 
   if (nextStatus === 'won') {
-    return awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord });
+    return awardLobbyGame(lobby, playerId, turnPlayer, {
+      tries: partyTries(lobby.game),
+      foundWord: adjudication.foundWord ?? null,
+    });
   }
 
   const currentIndex = lobby.members.findIndex(
     (member) => member.playerId === turnPlayer.playerId,
   );
-
-  if (nextStatus === 'lost') {
-    lobby.game = null;
-    lobby.stage.startedAt = null;
-    lobby.stage.startedBy = null;
-    lobby.stage.word = null;
-    lobby.stage.category = null;
-  }
 
   lobby.turnIndex =
     ((currentIndex >= 0 ? currentIndex : lobby.turnIndex) + 1) % lobby.members.length;

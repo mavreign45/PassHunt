@@ -13,6 +13,7 @@ function makeGame({ entries, active, complete }) {
     locked: new Set(),
     wrong: new Set(),
     mistakes: 0,
+    totalMistakes: 0,
     checked: false,
     isPlaying: true,
     partyCanPlay: true,
@@ -27,11 +28,22 @@ function makeGame({ entries, active, complete }) {
     activeSlot: () => active,
     checkPartyWord: CrosswordGame.prototype.checkPartyWord,
     finishPartyMove: CrosswordGame.prototype.finishPartyMove,
+    clearTurnMistakes: CrosswordGame.prototype.clearTurnMistakes,
+    partyTries: CrosswordGame.prototype.partyTries,
     isFull: () => false,
     render() {},
     refreshWrongCells() {},
     capturePartyState() {
-      return { entries: entries.map((row) => [...row]) };
+      return {
+        entries: entries.map((row) => [...row]),
+        mistakes: this.mistakes,
+        totalMistakes: this.totalMistakes,
+        checked: this.checked,
+        wrong: [...this.wrong],
+        locked: [...this.locked],
+        solvedSlots: [...this.solvedSlots],
+        status: 'playing',
+      };
     },
     setMessage(text, state = '') {
       this.messages.push({ text, state });
@@ -123,8 +135,43 @@ test('pressing enter to check a still-wrong word counts a mistake and passes the
   CrosswordGame.prototype.enterPartyLetter.call(game, 'Q', 0, 2);
   CrosswordGame.prototype.checkPartyWord.call(game, across);
 
-  assert.equal(game.mistakes, 1);
+  assert.equal(game.mistakes, 0);
+  assert.equal(game.totalMistakes, 1);
   assert.equal(game.messages.at(-1).state, 'error');
   assert.equal(game.moves.length, 1);
   assert.equal(game.partyCanPlay, false);
+});
+
+test('a wrong word hands over a fresh try with its wrong letters cleared', () => {
+  const entries = gridWithWrongCrossing();
+  const game = makeGame({ entries, active: across, complete: false });
+  game.wrong = new Set(['0:0', '0:1', '0:3']);
+  game.checked = true;
+  game.locked = new Set(['0:2']);
+  game.mistakes = 2;
+
+  CrosswordGame.prototype.checkPartyWord.call(game, across);
+
+  const [move] = game.moves;
+  assert.equal(move.state.mistakes, 0);
+  assert.equal(move.state.totalMistakes, 3);
+  assert.equal(move.state.checked, false);
+  assert.deepEqual(move.state.wrong, []);
+  assert.deepEqual(move.state.entries[0], ['', '', 'X', '']);
+  assert.equal(move.state.entries[1][2], 'O');
+  assert.equal(move.tries, 4);
+});
+
+test('a correct word handoff resets the turn mistakes but keeps the scoring total', () => {
+  const entries = gridWithWrongCrossing();
+  const game = makeGame({ entries, active: across, complete: true });
+  game.mistakes = 1;
+  game.totalMistakes = 2;
+
+  CrosswordGame.prototype.enterPartyLetter.call(game, 'R', 0, 2);
+
+  const [move] = game.moves;
+  assert.equal(move.state.mistakes, 0);
+  assert.equal(move.state.totalMistakes, 3);
+  assert.equal(move.tries, 4);
 });

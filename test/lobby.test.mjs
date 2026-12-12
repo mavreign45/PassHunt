@@ -85,3 +85,298 @@ test('an existing member can still reconnect to a started party', () => {
   assert.equal(result.error, undefined);
   assert.equal(result.lobby.members.length, 1);
 });
+
+const { startLobbyStage, moveLobbyGame } = await import('../worker/engine.js');
+const { createPartyState } = await import('../lib/party-games.mjs');
+
+function twoMemberStore(overrides = {}) {
+  const timestamp = new Date().toISOString();
+
+  return makeStore({
+    members: [
+      { playerId: 'P-leader', name: 'Leader', joinedAt: timestamp },
+      { playerId: 'P-two', name: 'Two', joinedAt: timestamp },
+    ],
+    turnIndex: 1,
+    stage: { booth: 'C1', title: 'Fish', game: 'clownfish', letters: 5 },
+    passPhrase: ['alpha', 'bravo', 'charlie', 'delta', 'echo'],
+    ...overrides,
+  });
+}
+
+const fishState = { deck: [], questionIndex: 0, points: 0, status: 'playing' };
+
+test('only the party leader can start a shared game round', () => {
+  const store = twoMemberStore();
+
+  const turnPlayer = startLobbyStage(store, {
+    code: 'ABC123',
+    playerId: 'P-two',
+    gameState: fishState,
+  });
+  assert.equal(turnPlayer.error, 403);
+  assert.match(turnPlayer.message, /leader/i);
+
+  const leader = startLobbyStage(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    gameState: fishState,
+  });
+  assert.equal(leader.error, undefined);
+  assert.ok(leader.lobby.game);
+});
+
+test('a fish move starts a shared 15-second countdown for the next question', () => {
+  const state = createPartyState('clownfish', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    game: {
+      kind: 'clownfish',
+      state,
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: null,
+    },
+  });
+
+  const before = Date.now();
+  const result = moveLobbyGame(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    version: 1,
+    move: { type: 'answer', value: state.deck[0].answer },
+    status: 'playing',
+    tries: 1,
+  });
+
+  assert.equal(result.error, undefined);
+  const untilDeadline = result.lobby.game.deadline - before;
+  assert.ok(untilDeadline >= 14900 && untilDeadline < 16300, `deadline ${untilDeadline}ms`);
+  assert.equal(result.lobby.game.state.points, 1);
+});
+
+test('a client cannot claim a party win without solving it', () => {
+  const store = twoMemberStore({
+    turnIndex: 0,
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+    game: {
+      kind: 'wordle',
+      state: { answer: 'crane', guesses: [], status: 'playing' },
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: null,
+    },
+  });
+
+  const result = moveLobbyGame(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    version: 1,
+    state: { answer: 'crane', guesses: [], status: 'won' },
+    status: 'won',
+    tries: 1,
+  });
+
+  assert.equal(result.error, 409);
+  assert.equal(store.lobbies.ABC123.collected.length, 0);
+});
+
+test('a solved wordle awards the Pass Word automatically', () => {
+  const store = twoMemberStore({
+    turnIndex: 0,
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+    game: {
+      kind: 'wordle',
+      state: { answer: 'crane', guesses: [], status: 'playing' },
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: null,
+    },
+  });
+
+  const result = moveLobbyGame(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    version: 1,
+    state: { guesses: [{ word: 'crane' }] },
+    status: 'playing',
+    tries: 1,
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.earnedWord, 'alpha');
+  assert.equal(result.lobby.collected.length, 1);
+  assert.equal(result.lobby.game, null);
+});
+
+test('an expired turn passes to the next member', async () => {
+  const { expirePartyTurn } = await import('../worker/engine.js');
+  const state = createPartyState('clownfish', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    game: {
+      kind: 'clownfish',
+      state,
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: Date.now() - 1,
+    },
+  });
+
+  const changed = expirePartyTurn(store.lobbies.ABC123);
+  assert.equal(changed, true);
+  assert.equal(store.lobbies.ABC123.turnIndex, 1);
+  assert.equal(store.lobbies.ABC123.game.state.reveal.correct, false);
+  assert.equal(store.lobbies.ABC123.game.version, 2);
+});
+
+const { finishAttempt } = await import('../worker/engine.js');
+
+function attemptStore() {
+  const store = makeStore();
+  const timestamp = new Date().toISOString();
+  store.attempts = [
+    {
+      id: 'A1',
+      playerId: 'P-leader',
+      booth: 'W1',
+      title: 'Wordle',
+      game: 'wordle',
+      status: 'playing',
+      guesses: [],
+      startedAt: timestamp,
+      endedAt: null,
+    },
+  ];
+  store.nextAttempt = 2;
+  return store;
+}
+
+test('a solo win must submit the next Pass Word', () => {
+  const store = attemptStore();
+  const wrong = finishAttempt(store, {
+    playerId: 'P-leader',
+    booth: 'W1',
+    attemptId: 'A1',
+    won: true,
+    code: 'bravo',
+    passPhrase: ['alpha', 'bravo', 'charlie', 'delta', 'echo'],
+  });
+
+  assert.equal(wrong.error, 409);
+  assert.equal(store.attempts[0].status, 'playing');
+
+  const right = finishAttempt(store, {
+    playerId: 'P-leader',
+    booth: 'W1',
+    attemptId: 'A1',
+    won: true,
+    code: 'alpha',
+    passPhrase: ['alpha', 'bravo', 'charlie', 'delta', 'echo'],
+  });
+
+  assert.equal(right.error, undefined);
+  assert.equal(right.status, 'won');
+  assert.equal(right.code, 'alpha');
+});
+
+test('a player who already earned all five words can still clear booths', () => {
+  const store = attemptStore();
+  store.attempts.push(
+    { id: 'B1', playerId: 'P-leader', booth: 'B1', status: 'won', code: 'alpha', game: 'wordle', guesses: [] },
+    { id: 'B2', playerId: 'P-leader', booth: 'B2', status: 'won', code: 'bravo', game: 'wordle', guesses: [] },
+    { id: 'B3', playerId: 'P-leader', booth: 'B3', status: 'won', code: 'charlie', game: 'wordle', guesses: [] },
+    { id: 'B4', playerId: 'P-leader', booth: 'B4', status: 'won', code: 'delta', game: 'wordle', guesses: [] },
+    { id: 'B5', playerId: 'P-leader', booth: 'B5', status: 'won', code: 'echo', game: 'wordle', guesses: [] },
+  );
+
+  const result = finishAttempt(store, {
+    playerId: 'P-leader',
+    booth: 'W1',
+    attemptId: 'A1',
+    won: true,
+    code: null,
+    passPhrase: ['alpha', 'bravo', 'charlie', 'delta', 'echo'],
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 'won');
+  assert.equal(result.code, null);
+});
+
+const { publicLobby } = await import('../worker/engine.js');
+
+test('the public lobby hides fish answers and exposes the turn clock', () => {
+  const state = createPartyState('clownfish', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    game: {
+      kind: 'clownfish',
+      state,
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: Date.now() + 15000,
+    },
+  });
+
+  const lobby = publicLobby(store.lobbies.ABC123, 'P-leader');
+  assert.ok(lobby.game.remainingMs > 0);
+  assert.equal(lobby.game.state.deck.every((q) => q.answer === undefined), true);
+  assert.equal(lobby.game.state.deck.length, state.deck.length);
+});
+
+test('replaying a cleared booth keeps its word and is accepted', () => {
+  const store = attemptStore();
+  store.attempts.push(
+    {
+      id: 'B1',
+      playerId: 'P-leader',
+      booth: 'B1',
+      status: 'won',
+      code: 'alpha',
+      game: 'wordle',
+      guesses: [],
+    },
+    {
+      id: 'A2',
+      playerId: 'P-leader',
+      booth: 'B1',
+      status: 'playing',
+      game: 'wordle',
+      guesses: [],
+    },
+  );
+
+  const result = finishAttempt(store, {
+    playerId: 'P-leader',
+    booth: 'B1',
+    attemptId: 'A2',
+    won: true,
+    code: 'alpha',
+    passPhrase: ['alpha', 'bravo', 'charlie', 'delta', 'echo'],
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 'won');
+  assert.equal(result.code, 'alpha');
+});

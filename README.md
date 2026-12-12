@@ -345,14 +345,19 @@ Party play lets a group find one shared pass together.
 2. **Choose a booth** — the leader or the player whose turn it is scans the booth QR, uploads a
    QR image, or enters the booth code. The server resolves the registered booth and selects
    its game for the party.
-3. **Play the same board together** — the turn player opens the booth, which creates one shared
-   game state for the party. Every device shows the same Wordle board, ZIP path, Lingo question,
-   Clownfish question, or crossword grid. A move passes the turn to the next member:
+3. **Play the same board together** — the turn player opens the booth, and the leader starts the
+   shared game for each round. Every turn has a server-enforced 15-second limit, and the server
+   decides every win, miss, and timeout; no host has to confirm a result. Every device shows the
+   same Wordle board, ZIP path, Lingo question, Clownfish question, or crossword grid. A move
+   passes the turn to the next member:
    one Wordle guess, one ZIP segment to the next checkpoint, one Lingo or Clownfish answer, or
-   one crossword letter. On Word Zip, a turn continues from the path end until the next
-   checkpoint letter is reached; releasing the pointer passes the turn, and the next player
-   can undo and reroute. When the party clears the booth, it earns one shared Pass Word and
-   the turn rotates to the next member. The leader or the current turn player can pass a turn
+   one completed crossword word. A wrong crossword word clears its wrong letters for the next
+   player. On Word Zip, a turn continues from the path end until the next checkpoint letter is
+   reached, and only reaching it passes the turn; releasing the pointer early keeps the turn, so
+   the player can keep tracing or undo and reroute. On Clownfish, the answer timer is shared:
+   every device counts down the same 15 seconds, and a timeout counts as a miss. A Lingo wrong
+   answer costs one point and the run continues. When the party clears the booth, it earns one
+   shared Pass Word and the turn rotates to the next member. The leader or the current turn player can pass a turn
    if a player is stuck. When a shared game starts, every member sees a three-second
    `GET READY` card showing who started the game, the booth, the game name, and who moves
    first before the shared board opens.

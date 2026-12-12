@@ -1,8 +1,8 @@
 import { LINGO_QUESTIONS } from './lingo-questions.js';
 
-const ROUNDS = 10;
+const TARGET_POINTS = 10;
 const ADVANCE_DELAY_MS = 650;
-const FAIL_DELAY_MS = 450;
+const ANSWER_REVEAL_MS = 300;
 const WIN_DELAY_MS = 0;
 
 export class LingoGame {
@@ -11,10 +11,10 @@ export class LingoGame {
     this.active = false;
     this.begun = false;
     this.won = false;
-    this.failed = false;
     this.finishing = false;
     this.answerLocked = false;
-    this.answered = 0;
+    this.points = 0;
+    this.questionIndex = 0;
     this.deck = [];
     this.current = null;
     this.runId = 0;
@@ -23,6 +23,8 @@ export class LingoGame {
     this.partyCanPlay = false;
     this.partyOnMove = null;
     this.partyState = null;
+    this.shownRevealKey = null;
+    this.presentTimer = null;
 
     this.root = document.querySelector('#lingo-stage');
     this.progress = document.querySelector('#lingo-progress');
@@ -43,7 +45,7 @@ export class LingoGame {
   }
 
   get isPlaying() {
-    return this.active && !this.won && !this.failed;
+    return this.active && !this.won;
   }
 
   get isFinishing() {
@@ -59,21 +61,22 @@ export class LingoGame {
     this.active = true;
     this.begun = false;
     this.won = false;
-    this.failed = false;
     this.finishing = false;
     this.answerLocked = false;
-    this.answered = 0;
+    this.points = 0;
+    this.questionIndex = 0;
     this.deck = this.buildDeck();
     this.current = null;
+    this.shownRevealKey = null;
     this.clearAdvanceTimer();
-    this.root.classList.remove('is-won', 'is-failed');
-    this.setMessage('Choose one answer. There is no timer.');
+    this.clearPresentTimer();
+    this.root.classList.remove('is-won');
     this.updateProgress();
     this.renderQuestion();
   }
 
   begin() {
-    if (!this.active || this.won || this.failed) {
+    if (!this.active || this.won) {
       return;
     }
 
@@ -93,24 +96,17 @@ export class LingoGame {
     this.deck = Array.isArray(state?.deck) && state.deck.length
       ? state.deck
       : this.buildDeck();
-    this.answered = Number.isInteger(state?.answered) ? state.answered : 0;
+    this.applyProgress(state);
     this.won = state?.status === 'won';
-    this.failed = state?.status === 'lost';
-    this.current = this.deck[this.answered] ?? null;
+    this.shownRevealKey = state?.reveal ? revealKey(state.reveal) : null;
     this.root.classList.toggle('is-won', this.won);
-    this.root.classList.toggle('is-failed', this.failed);
     this.updateProgress();
 
-    if (this.won || this.failed) {
+    if (this.won) {
       this.partyCanPlay = false;
       this.answerLocked = true;
       this.choices.replaceChildren();
-      this.setMessage(
-        this.won
-          ? 'The party completed the Lingo run.'
-          : 'The party run ended on a wrong answer.',
-        this.won ? 'correct' : 'wrong',
-      );
+      this.setMessage('The party cleared the Lingo run.', 'correct');
     } else {
       this.renderQuestion();
     }
@@ -127,8 +123,9 @@ export class LingoGame {
 
     return {
       deck: this.deck,
-      answered: this.answered,
-      status: this.won ? 'won' : this.failed ? 'lost' : 'playing',
+      questionIndex: this.questionIndex,
+      points: this.points,
+      status: this.won ? 'won' : 'playing',
     };
   }
 
@@ -138,28 +135,42 @@ export class LingoGame {
     }
 
     this.deck = Array.isArray(state.deck) && state.deck.length ? state.deck : this.deck;
-    this.answered = Number.isInteger(state.answered) ? state.answered : 0;
+    this.applyProgress(state);
     this.won = state.status === 'won';
-    this.failed = state.status === 'lost';
-    this.current = this.deck[this.answered] ?? null;
-    this.partyCanPlay = Boolean(canPlay) && !this.won && !this.failed;
-    this.answerLocked = this.won || this.failed;
     this.root.classList.toggle('is-won', this.won);
-    this.root.classList.toggle('is-failed', this.failed);
     this.clearAdvanceTimer();
+    this.clearPresentTimer();
     this.updateProgress();
 
-    if (this.won || this.failed) {
-      this.choices.replaceChildren();
-      this.setMessage(
-        this.won
-          ? 'The party completed the Lingo run.'
-          : 'The party run ended on a wrong answer.',
-        this.won ? 'correct' : 'wrong',
-      );
+    const reveal = state.reveal && typeof state.reveal === 'object' ? state.reveal : null;
+    const key = reveal ? revealKey(reveal) : null;
+
+    if (reveal && key !== this.shownRevealKey) {
+      this.shownRevealKey = key;
+      this.partyCanPlay = false;
+      this.answerLocked = true;
+      this.showReveal(reveal);
+      this.presentTimer = window.setTimeout(() => {
+        this.presentTimer = null;
+        this.presentPartyState(canPlay);
+      }, ANSWER_REVEAL_MS);
       return;
     }
 
+    this.presentPartyState(canPlay);
+  }
+
+  presentPartyState(canPlay) {
+    this.answerLocked = this.won;
+
+    if (this.won) {
+      this.partyCanPlay = false;
+      this.choices.replaceChildren();
+      this.setMessage('The party cleared the Lingo run.', 'correct');
+      return;
+    }
+
+    this.partyCanPlay = Boolean(canPlay);
     this.renderQuestion();
 
     if (this.partyCanPlay) {
@@ -167,15 +178,78 @@ export class LingoGame {
     }
   }
 
+  showReveal(reveal) {
+    this.clearAdvanceTimer();
+
+    if (this.prompt) {
+      this.prompt.textContent = reveal.prompt;
+    }
+
+    if (this.category) {
+      this.category.textContent = reveal.category;
+    }
+
+    const buttons = [...this.choices.querySelectorAll('[data-lingo-choice]')];
+
+    buttons.forEach((button, index) => {
+      button.disabled = true;
+      button.setAttribute('aria-disabled', 'true');
+      button.classList.toggle('is-correct', index === reveal.correctIndex);
+      button.classList.toggle('is-wrong', index === reveal.index && !reveal.correct);
+    });
+
+    this.setMessage(reveal.message, reveal.state);
+  }
+
+  submitPartyChoice(index) {
+    if (!this.partyMode || !this.partyCanPlay || this.answerLocked) {
+      return;
+    }
+
+    this.answerLocked = true;
+    this.partyCanPlay = false;
+
+    for (const button of this.choices.querySelectorAll('[data-lingo-choice]')) {
+      button.disabled = true;
+      button.setAttribute('aria-disabled', 'true');
+    }
+
+    this.partyOnMove?.({ move: { type: 'choice', index }, status: 'playing' });
+  }
+
+  abandonPendingMove() {
+    this.answerLocked = false;
+  }
+
+  clearPresentTimer() {
+    if (this.presentTimer) {
+      window.clearTimeout(this.presentTimer);
+      this.presentTimer = null;
+    }
+  }
+
+  applyProgress(state) {
+    this.points = Number.isInteger(state?.points)
+      ? state.points
+      : Number.isInteger(state?.answered)
+        ? state.answered
+        : 0;
+    this.questionIndex = Number.isInteger(state?.questionIndex)
+      ? state.questionIndex
+      : this.points;
+    this.ensureDeck();
+    this.current = this.deck[this.questionIndex] ?? null;
+  }
+
   setPartyTurn(canPlay) {
     if (!this.partyMode) {
       return;
     }
 
-    this.partyCanPlay = Boolean(canPlay) && !this.won && !this.failed;
+    this.partyCanPlay = Boolean(canPlay) && !this.won;
     this.answerLocked = false;
 
-    if (!this.won && !this.failed) {
+    if (!this.won) {
       this.renderQuestion();
     }
   }
@@ -185,7 +259,6 @@ export class LingoGame {
     this.active = false;
     this.begun = false;
     this.won = false;
-    this.failed = false;
     this.partyMode = false;
     this.partyCanPlay = false;
     this.partyOnMove = null;
@@ -193,8 +266,10 @@ export class LingoGame {
     this.finishing = false;
     this.answerLocked = false;
     this.current = null;
+    this.shownRevealKey = null;
     this.clearAdvanceTimer();
-    this.root.classList.remove('is-won', 'is-failed');
+    this.clearPresentTimer();
+    this.root.classList.remove('is-won');
     this.choices.replaceChildren();
   }
 
@@ -204,19 +279,13 @@ export class LingoGame {
   }
 
   renderQuestion() {
-    if (!this.active || this.won || this.failed) {
+    if (!this.active || this.won) {
       return;
     }
 
-    this.current = this.deck[this.answered] ?? null;
-
-    if (!this.current) {
-      this.finish();
-      return;
-    }
-
+    this.ensureDeck();
+    this.current = this.deck[this.questionIndex] ?? null;
     this.answerLocked = false;
-    this.root.classList.remove('is-failed');
     this.choices.replaceChildren();
 
     for (const [index, choice] of this.current.choices.entries()) {
@@ -252,10 +321,10 @@ export class LingoGame {
     }
 
     if (this.roundLabel) {
-      this.roundLabel.textContent = `ROUND ${this.answered + 1} OF ${ROUNDS}`;
+      this.roundLabel.textContent = `QUESTION ${this.questionIndex + 1}`;
     }
 
-    this.setMessage('Choose one answer. There is no timer.');
+    this.setMessage('Choose one answer. A wrong answer costs one point.');
     this.updateProgress();
 
     if (this.begun && (!this.partyMode || this.partyCanPlay)) {
@@ -278,14 +347,12 @@ export class LingoGame {
   }
 
   answer(index) {
-    if (
-      !this.active ||
-      this.won ||
-      this.failed ||
-      this.answerLocked ||
-      !this.current ||
-      (this.partyMode && !this.partyCanPlay)
-    ) {
+    if (!this.active || this.won || this.answerLocked || !this.current) {
+      return;
+    }
+
+    if (this.partyMode) {
+      this.submitPartyChoice(index);
       return;
     }
 
@@ -306,29 +373,16 @@ export class LingoGame {
       button.setAttribute('aria-disabled', 'true');
     }
 
+    const correct = this.current.choices[index] === this.current.answer;
+    this.scoreAnswer(correct);
+    this.clearAdvanceTimer();
+    const runId = this.runId;
+
     if (this.partyMode) {
-      const correct = this.current.choices[index] === this.current.answer;
       this.partyCanPlay = false;
-      this.clearAdvanceTimer();
-
-      if (!correct) {
-        this.failed = true;
-        this.root.classList.add('is-failed');
-        this.setMessage(`Not quite. The answer was “${this.current.answer}”.`, 'wrong');
-      } else {
-        this.answered += 1;
-        this.updateProgress();
-        this.setMessage(`Correct — ${this.answered} of ${ROUNDS}.`, 'correct');
-
-        if (this.answered >= ROUNDS) {
-          this.won = true;
-          this.root.classList.add('is-won');
-        }
-      }
-
-      const status = this.won ? 'won' : this.failed ? 'lost' : 'playing';
-      const delay = this.won ? WIN_DELAY_MS : this.failed ? FAIL_DELAY_MS : ADVANCE_DELAY_MS;
-      const runId = this.runId;
+      this.questionIndex += 1;
+      this.ensureDeck();
+      const status = this.won ? 'won' : 'playing';
 
       this.advanceTimer = window.setTimeout(() => {
         if (this.runId !== runId || !this.active || !this.partyMode) {
@@ -338,61 +392,42 @@ export class LingoGame {
         const state = this.capturePartyState();
         this.partyState = state;
         this.partyOnMove?.({ state, status });
-      }, delay);
+      }, this.won ? WIN_DELAY_MS : ADVANCE_DELAY_MS);
       return;
     }
 
-    if (this.current.choices[index] !== this.current.answer) {
-      this.fail(index);
-      return;
-    }
-
-    this.answered += 1;
-    this.updateProgress();
-    this.setMessage(`Correct — ${this.answered} of ${ROUNDS}.`, 'correct');
-
-    if (this.answered >= ROUNDS) {
+    if (this.won) {
       this.finish();
       return;
     }
 
-    const runId = this.runId;
-    this.clearAdvanceTimer();
+    this.questionIndex += 1;
     this.advanceTimer = window.setTimeout(() => {
-      if (this.runId === runId && this.active && !this.won && !this.failed) {
+      if (this.runId === runId && this.active && !this.won) {
         this.renderQuestion();
       }
     }, ADVANCE_DELAY_MS);
   }
 
-  fail(index) {
-    this.failed = true;
-    this.finishing = false;
-    this.answerLocked = true;
-    this.root.classList.add('is-failed');
-    this.clearAdvanceTimer();
+  scoreAnswer(correct) {
+    const answer = this.current.answer;
 
-    const correct = this.current.answer;
-    this.setMessage(`Not quite. The answer was “${correct}”.`, 'wrong');
+    if (correct) {
+      this.points = Math.min(TARGET_POINTS, this.points + 1);
+      this.setMessage(`Correct — ${this.points} of ${TARGET_POINTS}.`, 'correct');
+    } else {
+      const previous = this.points;
+      this.points = Math.max(0, this.points - 1);
+      this.setMessage(
+        previous > 0
+          ? `Not quite — the answer was “${answer}”. One point lost.`
+          : `Not quite — the answer was “${answer}”. Already at zero.`,
+        'wrong',
+      );
+    }
 
-    const record = this.deck[this.answered];
-    const round = this.answered + 1;
-    const chosen = record?.choices?.[index] ?? '';
-    const runId = this.runId;
-
-    this.advanceTimer = window.setTimeout(() => {
-      if (this.runId !== runId || !this.active) {
-        return;
-      }
-
-      this.onFinish?.({
-        won: false,
-        tries: round,
-        round,
-        answer: correct,
-        choice: chosen,
-      });
-    }, FAIL_DELAY_MS);
+    this.won = this.points >= TARGET_POINTS;
+    this.updateProgress();
   }
 
   finish() {
@@ -401,7 +436,7 @@ export class LingoGame {
     this.answerLocked = true;
     this.clearAdvanceTimer();
     this.root.classList.add('is-won');
-    this.setMessage(`Perfect run — ${ROUNDS} out of ${ROUNDS}.`, 'correct');
+    this.setMessage(`Run cleared — ${TARGET_POINTS} points.`, 'correct');
 
     const runId = this.runId;
     this.advanceTimer = window.setTimeout(() => {
@@ -412,19 +447,18 @@ export class LingoGame {
       this.finishing = false;
       this.onFinish?.({
         won: true,
-        tries: ROUNDS,
+        tries: this.questionIndex + 1,
         answer: 'LINGO',
         foundWord: 'LINGO',
-        streak: ROUNDS,
       });
     }, WIN_DELAY_MS);
   }
 
   updateProgress() {
-    const value = Math.max(0, Math.min(ROUNDS, this.answered));
+    const value = Math.max(0, Math.min(TARGET_POINTS, this.points));
 
     if (this.progressBar) {
-      this.progressBar.style.width = `${(value / ROUNDS) * 100}%`;
+      this.progressBar.style.width = `${(value / TARGET_POINTS) * 100}%`;
     }
 
     if (this.progress) {
@@ -432,7 +466,7 @@ export class LingoGame {
     }
 
     if (this.score) {
-      this.score.textContent = `${value} / ${ROUNDS}`;
+      this.score.textContent = `${value} / ${TARGET_POINTS}`;
     }
 
     for (const [index, pip] of this.pips.entries()) {
@@ -461,14 +495,24 @@ export class LingoGame {
     }
   }
 
+  ensureDeck() {
+    if (this.questionIndex >= this.deck.length) {
+      this.deck = [...this.deck, ...this.buildDeck()];
+    }
+  }
+
   buildDeck() {
-    const bank = shuffle(LINGO_QUESTIONS).slice(0, ROUNDS);
+    const bank = shuffle(LINGO_QUESTIONS).slice(0, TARGET_POINTS);
 
     return bank.map((question) => ({
       ...question,
       choices: shuffle(question.choices),
     }));
   }
+}
+
+function revealKey(reveal) {
+  return JSON.stringify(reveal);
 }
 
 function shuffle(values) {

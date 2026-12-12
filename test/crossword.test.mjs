@@ -166,7 +166,8 @@ test('party: a completed wrong word ends the turn and counts one mistake', () =>
 
   assert.equal(moves.length, 1);
   assert.equal(moves[0].status, 'playing');
-  assert.equal(game.mistakes, 1);
+  assert.equal(game.mistakes, 0);
+  assert.equal(game.totalMistakes, 1);
   assert.equal(game.partyCanPlay, false);
 });
 
@@ -177,12 +178,14 @@ test('party: a wrong word is not counted again when the next player completes a 
   const next = slotByAnswer(puzzle, 'NET');
 
   typeLetters(game, wrong, 'MARZ');
-  assert.equal(game.mistakes, 1);
+  assert.equal(game.totalMistakes, 1);
+  assert.equal(game.mistakes, 0, 'the next player starts with a fresh try');
 
   game.setPartyTurn(true);
   typeLetters(game, next);
 
-  assert.equal(game.mistakes, 1, 'only words containing the newly typed square are judged');
+  assert.equal(game.totalMistakes, 1, 'only words containing the newly typed square are judged');
+  assert.equal(game.mistakes, 0);
   assert.equal(moves.length, 2);
   assert.equal(moves.at(-1).status, 'playing');
 });
@@ -287,4 +290,38 @@ test('solo: a wrong final grid is not reported as a win', () => {
 
   assert.equal(outcome, null);
   assert.equal(game.solved, false);
+});
+
+test('solo: a wrong letter is not marked red mid-word after an earlier check', () => {
+  const { game, puzzle } = startSolo(() => {});
+  const slot = puzzle.slots[0];
+  const cell = slot.cells[0];
+  const wrongLetter = puzzle.grid[cell.row][cell.column] === 'Z' ? 'Y' : 'Z';
+  const other = slot.cells[1];
+
+  game.checked = true;
+  game.selection = { row: other.row, column: other.column };
+  game.direction = slot.direction;
+  game.enterLetter(puzzle.grid[other.row][other.column]);
+  game.selection = { row: cell.row, column: cell.column };
+  game.enterLetter(wrongLetter);
+
+  assert.equal(game.wrong.size, 0, 'red marks wait until the grid is full');
+});
+
+test('solo: correcting a red square clears its red mark', () => {
+  const { game, puzzle } = startSolo(() => {});
+  const slot = puzzle.slots[0];
+  const cell = slot.cells[0];
+  const key = `${cell.row}:${cell.column}`;
+  const correct = puzzle.grid[cell.row][cell.column];
+
+  game.checked = true;
+  game.wrong = new Set([key]);
+  game.entries[cell.row][cell.column] = correct === 'Z' ? 'Y' : 'Z';
+  game.selection = { row: cell.row, column: cell.column };
+  game.direction = slot.direction;
+  game.enterLetter(correct);
+
+  assert.equal(game.wrong.has(key), false);
 });

@@ -4,8 +4,10 @@ import {
   closeLobby,
   createLobby,
   currentLobbyForPlayer,
+  expirePartyTurn,
   findBoothByCode,
   findLobbyByCode,
+  isPartyTurnExpired,
   finishAttempt,
   finishLobbyStage,
   joinLobby,
@@ -902,13 +904,25 @@ async function handleStageFinish(request, env, user) {
     const attempt = finishAttempt(store, {
       ...body,
       playerId: user.playerId,
+      passPhrase: user.passPhrase,
     });
 
-    return attempt ? { attempt } : { error: 404 };
+    if (!attempt) {
+      return { error: 404 };
+    }
+
+    if (attempt.error) {
+      return { error: attempt.error, message: attempt.message };
+    }
+
+    return { attempt };
   });
 
   if (result.error) {
-    return json({ error: 'That stage attempt was not found.' }, result.error);
+    return json(
+      { error: result.message || 'That stage attempt was not found.' },
+      result.error,
+    );
   }
 
   return json({
@@ -1024,7 +1038,20 @@ async function handleLobbyJoin(request, env, user) {
 async function handleLobbyCurrent(request, env, user) {
   const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
-  const lobby = currentLobbyForPlayer(store, user.playerId);
+  let lobby = currentLobbyForPlayer(store, user.playerId);
+
+  if (lobby && isPartyTurnExpired(lobby)) {
+    const result = await mutateState(env, (freshStore) => {
+      const freshLobby = currentLobbyForPlayer(freshStore, user.playerId);
+
+      if (freshLobby) {
+        expirePartyTurn(freshLobby);
+      }
+
+      return { lobby: freshLobby };
+    });
+    lobby = result.lobby ?? lobby;
+  }
 
   return json({
     ok: true,
@@ -1035,7 +1062,26 @@ async function handleLobbyCurrent(request, env, user) {
 async function handleLobbyGet(request, env, user, code) {
   const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
-  const lobby = findLobbyByCode(store, code);
+  let lobby = findLobbyByCode(store, code);
+
+  if (lobby && isPartyTurnExpired(lobby)) {
+    const result = await mutateState(env, (freshStore) => {
+      const freshLobby = findLobbyByCode(freshStore, code);
+
+      if (!freshLobby) {
+        return { error: 404, message: 'That party could not be found.' };
+      }
+
+      expirePartyTurn(freshLobby);
+      return { lobby: freshLobby };
+    });
+
+    if (result.error) {
+      return json({ error: result.message }, result.error);
+    }
+
+    lobby = result.lobby ?? lobby;
+  }
 
   if (!lobby) {
     return json({ error: 'That party could not be found.' }, 404);
@@ -1090,6 +1136,7 @@ async function handleLobbyAction(request, env, user, code, action) {
         playerId: user.playerId,
         version: body.version,
         state: body.state,
+        move: body.move,
         status: body.status,
         tries: body.tries,
         foundWord: body.foundWord,

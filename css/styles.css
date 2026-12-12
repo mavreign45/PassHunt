@@ -2424,6 +2424,10 @@ html[data-font-color='custom'] .button--hero:hover:not(:disabled) {
   animation: tile-bounce 600ms ease;
 }
 
+.board__row[hidden] {
+  display: none;
+}
+
 .board__row.is-shaking {
   animation: row-shake 600ms ease;
 }

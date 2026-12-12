@@ -63,6 +63,7 @@ import {
   stageList,
 } from './storage.js';
 const WIN_CELEBRATION_MS = 1000;
+const WORDLE_WIN_CELEBRATION_MS = 500;
 
 class PassHuntApp {
   constructor() {
@@ -140,6 +141,12 @@ class PassHuntApp {
     this.partyLaunchTimer = null;
     this.partyLaunchToken = 0;
     this.partyLaunching = false;
+    this.partyTurnKey = null;
+    this.partyMovePending = false;
+    this.partyCompletePending = null;
+    this.partyTurnEndsAt = null;
+    this.partyTurnNoteBase = '';
+    this.partyCountdownTimer = null;
 
     this.cacheElements();
     this.lobby = new LobbyManager({
@@ -1356,6 +1363,11 @@ class PassHuntApp {
       return;
     }
 
+    if (this.partyMovePending) {
+      this.partyCompletePending = { lobby, earnedEntry };
+      return;
+    }
+
     if (this.activeStage?.lobbyCode && this.activeStage.lobbyCode !== lobby.code) {
       return;
     }
@@ -1420,6 +1432,7 @@ class PassHuntApp {
         );
       } else if (
         this.partyGameVersion !== null &&
+        !this.partyMovePending &&
         !this.winPopupPending &&
         !this.lobbyResult
       ) {
@@ -1599,7 +1612,11 @@ class PassHuntApp {
       } else if (partyGame.kind === 'lingo') {
         this.lingoGame.startParty(state, { canPlay, onMove });
       } else if (partyGame.kind === 'clownfish') {
-        this.clownfishGame.startParty(state, { canPlay, onMove });
+        this.clownfishGame.startParty(state, {
+          canPlay,
+          onMove,
+          remainingMs: partyGame.remainingMs ?? null,
+        });
       } else if (partyGame.kind === 'crossword') {
         this.crosswordGame.startParty(state, { canPlay, onMove });
       } else {
@@ -1679,36 +1696,48 @@ class PassHuntApp {
 
     const version = this.partyGameVersion;
     const stage = this.activeStage;
-    const won = move.status === 'won';
-
-    if (won) {
-      this.beginWinCelebration();
-    }
+    const collectedBefore = this.lobby.state?.collected?.length ?? 0;
+    this.partyMovePending = true;
 
     this.lobby
       .moveGame({
-        state: move.state,
+        state: move.state ?? null,
+        move: move.move ?? null,
         version,
         status: move.status || 'playing',
         tries: move.tries || 1,
         foundWord: move.foundWord || null,
       })
       .then((payload) => {
-        if (won) {
-          if (!payload?.lobby) {
-            this.winPopupPending = false;
-          } else {
-            this.resultWon = true;
-            this.showWinPopup(stage, () => {
-              this.lobbyResult = true;
-              this.showLobbyWinResult(
-                { answer: String(stage.game).toUpperCase(), tries: move.tries || 1 },
-                payload,
-                stage.game,
-              );
-            });
-            return;
-          }
+        this.partyMovePending = false;
+        const pendingComplete = this.partyCompletePending;
+        this.partyCompletePending = null;
+        const collected = payload?.lobby?.collected ?? [];
+        const entry = collected[collected.length - 1] ?? null;
+        const serverWon = collected.length > collectedBefore && Boolean(entry);
+
+        if (serverWon) {
+          this.beginWinCelebration();
+          this.resultWon = true;
+          this.showWinPopup(stage, () => {
+            this.lobbyResult = true;
+            this.showLobbyWinResult(
+              {
+                answer: String(stage.game).toUpperCase(),
+                tries: entry?.tries ?? move.tries ?? 1,
+              },
+              payload,
+              stage.game,
+            );
+          });
+          return;
+        }
+
+        if (pendingComplete) {
+          this.handlePartyComplete(pendingComplete.lobby, {
+            earnedEntry: pendingComplete.earnedEntry,
+          });
+          return;
         }
 
         if (
@@ -1716,6 +1745,8 @@ class PassHuntApp {
           this.activeStage?.lobbyCode &&
           this.partyGameVersion === version
         ) {
+          this.clownfishGame.abandonPendingMove();
+          this.lingoGame.abandonPendingMove();
           const lobby = this.lobby.state;
 
           if (lobby?.game) {
@@ -1752,7 +1783,10 @@ class PassHuntApp {
     } else if (game.kind === 'lingo') {
       this.lingoGame.applyPartyState(state, { canPlay: allowed });
     } else if (game.kind === 'clownfish') {
-      this.clownfishGame.applyPartyState(state, { canPlay: allowed });
+      this.clownfishGame.applyPartyState(state, {
+        canPlay: allowed,
+        remainingMs: game.remainingMs ?? null,
+      });
     } else if (game.kind === 'crossword') {
       this.crosswordGame.applyPartyState(state, { canPlay: allowed });
     }
@@ -1792,6 +1826,8 @@ class PassHuntApp {
       bar.hidden = true;
       bar.classList.remove('is-my-turn', 'is-handoff');
       this.partyTurnKey = null;
+      this.partyTurnEndsAt = null;
+      this.stopPartyCountdown();
       return;
     }
 
@@ -1819,13 +1855,65 @@ class PassHuntApp {
     this.el.partyTurnLabel.textContent = lobby.viewer.isTurn
       ? 'YOUR MOVE'
       : `${lobby.turnPlayerName || 'Party member'} IS MOVING`;
-    this.el.partyTurnNote.textContent =
-      notes[game.kind] || 'Take your move.';
+    this.partyTurnNoteBase = notes[game.kind] || 'Take your move.';
+    this.partyTurnEndsAt = Number.isFinite(game.remainingMs)
+      ? Date.now() + game.remainingMs
+      : null;
+    this.renderPartyCountdown();
+    this.schedulePartyCountdown();
 
     if (handedOff) {
       bar.classList.remove('is-handoff');
       void bar.offsetWidth;
       bar.classList.add('is-handoff');
+    }
+  }
+
+  renderPartyCountdown() {
+    const note = this.el.partyTurnNote;
+
+    if (!note) {
+      return;
+    }
+
+    if (!Number.isFinite(this.partyTurnEndsAt)) {
+      note.textContent = this.partyTurnNoteBase;
+      return;
+    }
+
+    const seconds = Math.max(
+      0,
+      Math.ceil((this.partyTurnEndsAt - Date.now()) / 1000),
+    );
+    note.textContent =
+      seconds > 0
+        ? `${this.partyTurnNoteBase} · ${seconds}s`
+        : `${this.partyTurnNoteBase} · time's up`;
+  }
+
+  schedulePartyCountdown() {
+    if (this.partyCountdownTimer) {
+      return;
+    }
+
+    this.partyCountdownTimer = window.setInterval(() => {
+      if (
+        !this.activeStage?.lobbyCode ||
+        !this.el.partyTurnBar ||
+        this.el.partyTurnBar.hidden
+      ) {
+        this.stopPartyCountdown();
+        return;
+      }
+
+      this.renderPartyCountdown();
+    }, 250);
+  }
+
+  stopPartyCountdown() {
+    if (this.partyCountdownTimer) {
+      window.clearInterval(this.partyCountdownTimer);
+      this.partyCountdownTimer = null;
     }
   }
 
@@ -2786,7 +2874,7 @@ class PassHuntApp {
           : isClownfish
             ? '5 points to win'
             : isLingo
-              ? '10 correct to clear'
+              ? '10 points to clear'
               : isCrossword
                 ? '5 clues · fresh grid'
                 : 'Endless tries';
@@ -2803,7 +2891,7 @@ class PassHuntApp {
           : isClownfish
             ? `${fresh ? 'A fresh run every time. ' : ''}Answer one-word questions: correct answers dive deeper, misses and timeouts float you up. Reach 5 points to clear the run.`
             : isLingo
-              ? `${fresh ? 'Fresh questions every run. ' : ''}Answer all 10 language questions correctly. One wrong answer ends the run — there is no timer, so take your time.`
+              ? `${fresh ? 'Fresh questions every run. ' : ''}Each correct answer earns a point. A wrong answer costs one point, and you keep going. Reach 10 points to clear the run. There is no timer, so take your time.`
               : isCrossword
                 ? `${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
                 : `${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
@@ -2820,7 +2908,7 @@ class PassHuntApp {
           : isClownfish
             ? 'Start the dive'
             : isLingo
-              ? 'Start the streak'
+              ? 'Start the run'
               : isCrossword
                 ? 'Start the crossword'
                 : 'Start the word';
@@ -3192,7 +3280,9 @@ class PassHuntApp {
   }
 
   showWinPopup(stage, show) {
-    const wait = Math.max(0, WIN_CELEBRATION_MS - (Date.now() - this.winCelebrationAt));
+    const celebrationMs =
+      stage?.game === 'wordle' ? WORDLE_WIN_CELEBRATION_MS : WIN_CELEBRATION_MS;
+    const wait = Math.max(0, celebrationMs - (Date.now() - this.winCelebrationAt));
 
     window.setTimeout(() => {
       this.winPopupPending = false;

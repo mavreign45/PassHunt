@@ -49,6 +49,10 @@ function measure(directory) {
   }
 }
 
+// js/package.json only tells Node that the game modules are ESM; it is not a
+// client asset.
+fs.rmSync(path.join(output, 'js', 'package.json'), { force: true });
+
 measure(output);
 console.log(
   `Worker assets ready in public/ — ${files} files, ${(bytes / 1024 / 1024).toFixed(1)} MB`,

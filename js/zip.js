@@ -208,7 +208,7 @@ export class ZipGame {
     this.hintButton.hidden = true;
     this.resetButton.hidden = true;
     this.instructions.textContent =
-      'Take turns. Start at the path end and trace to the next checkpoint letter. Release to pass the turn.';
+      'Take turns. Start at the path end and trace to the next checkpoint letter. Reaching it passes the turn.';
     this.beginPartyTurn();
 
     if (this.partyStatus === 'won') {
@@ -451,6 +451,14 @@ export class ZipGame {
       this.partyCanPlay &&
       this.partyMoved &&
       !this.partyEmitted &&
+      !this.solved &&
+      this.reachedNewCheckpoint();
+
+    const keepsTurn =
+      this.partyMode &&
+      this.partyCanPlay &&
+      this.partyMoved &&
+      !this.partyEmitted &&
       !this.solved;
 
     this.drawing = false;
@@ -466,9 +474,14 @@ export class ZipGame {
 
     if (shouldEmit) {
       this.emitPartyTurn();
-    } else {
-      this.update();
+      return;
     }
+
+    if (keepsTurn) {
+      this.setMessage('Keep tracing to the next checkpoint letter to pass the turn.');
+    }
+
+    this.update();
   }
 
   handleKeyDown(event) {

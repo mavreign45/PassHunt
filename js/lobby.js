@@ -510,7 +510,14 @@ export class LobbyManager {
     }
   }
 
-  async moveGame({ state, version, status = 'playing', tries = 1, foundWord = null }) {
+  async moveGame({
+    state = null,
+    move = null,
+    version,
+    status = 'playing',
+    tries = 1,
+    foundWord = null,
+  }) {
     if (!this.state || this.busy) {
       return null;
     }
@@ -520,6 +527,7 @@ export class LobbyManager {
     try {
       const payload = await movePartyGame(this.state.code, {
         state,
+        move,
         version,
         status,
         tries,
@@ -641,7 +649,12 @@ export class LobbyManager {
     const lobby = this.state;
     const stage = lobby?.stage;
 
-    if (!stage || (!lobby.game && !lobby.viewer.isTurn)) {
+    if (!stage) {
+      return;
+    }
+
+    if (!lobby.game && !lobby.viewer.isLeader) {
+      this.callbacks.toast('Only the party leader can start the shared game.');
       return;
     }
 
@@ -728,9 +741,9 @@ export class LobbyManager {
         ? `Your move in the shared ${stage.title} game.`
         : `Waiting for ${lobby.turnPlayerName || 'the next player'} to move in the shared ${stage.title} game.`;
     } else if (stage) {
-      this.el.turn.textContent = lobby.viewer.isTurn
-        ? `Your turn: start the shared game at ${stage.title} (booth ${stage.booth}) to earn word ${count + 1} of ${wordsRequired}.`
-        : `Waiting for ${lobby.turnPlayerName || 'the next player'} to start the shared ${stage.title} game.`;
+      this.el.turn.textContent = lobby.viewer.isLeader
+        ? `Start the shared game at ${stage.title} (booth ${stage.booth}) to earn word ${count + 1} of ${wordsRequired}.`
+        : `Waiting for ${lobby.leaderName} to start the shared ${stage.title} game.`;
     } else if (lobby.viewer.isTurn || lobby.viewer.isLeader) {
       this.el.turn.textContent =
         lobby.viewer.isTurn && lobby.turnPlayerName
@@ -835,17 +848,17 @@ export class LobbyManager {
           }`
         : stage.startedAt
           ? 'Waiting for the shared game to sync.'
-          : 'Ready for the turn player.';
+          : 'Ready for the leader to start.';
     }
 
     const canChooseBooth = lobby.viewer.isLeader || lobby.viewer.isTurn;
     const canOpenGame = Boolean(stage && lobby.game && lobby.status === 'active');
     const canStartGame = Boolean(
-      stage && !lobby.game && lobby.viewer.isTurn && lobby.status === 'active',
+      stage && !lobby.game && lobby.viewer.isLeader && lobby.status === 'active',
     );
 
     this.el.play.hidden = !(canOpenGame || canStartGame);
-    this.el.play.textContent = canOpenGame ? 'Open shared game' : 'Start your turn';
+    this.el.play.textContent = canOpenGame ? 'Open shared game' : 'Start the game';
     this.el.scan.hidden = !(!stage && lobby.status === 'active' && canChooseBooth);
     this.el.codeEntry.hidden = !(!stage && lobby.status === 'active' && canChooseBooth);
     const canPass = Boolean(

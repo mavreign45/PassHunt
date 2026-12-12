@@ -143,9 +143,9 @@ export function startPartyTurn(
 
 export function movePartyGame(
   code,
-  { version, state, status = 'playing', tries = 1, foundWord = null },
+  { version, state = null, move = null, status = 'playing', tries = 1, foundWord = null },
 ) {
-  return partyAction(code, 'move', { version, state, status, tries, foundWord });
+  return partyAction(code, 'move', { version, state, move, status, tries, foundWord });
 }
 
 export function finishPartyTurn(code, { won, tries, foundWord = null }) {

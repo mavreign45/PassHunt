@@ -3,7 +3,7 @@ import { ClownfishScene } from './clownfish-scene.js';
 
 const POINTS_TO_WIN = 5;
 const QUESTION_SECONDS = 15;
-const ANSWER_REVEAL_MS = 1800;
+const ANSWER_REVEAL_MS = 300;
 const WIN_DELAY_MS = 0;
 
 const ZONES = Object.freeze([
@@ -35,7 +35,11 @@ export class ClownfishGame {
     this.runId = 0;
     this.timerId = null;
     this.nextTimer = null;
+    this.presentTimer = null;
     this.timerStartedAt = 0;
+    this.partyEndsAt = null;
+    this.shownRevealKey = null;
+    this.awaitingEcho = false;
 
     this.root = document.querySelector('#clownfish-stage');
     this.water = document.querySelector('#clownfish-water');
@@ -80,6 +84,10 @@ export class ClownfishGame {
     this.partyCanPlay = false;
     this.partyOnMove = null;
     this.partyState = null;
+    this.partyEndsAt = null;
+    this.shownRevealKey = null;
+    this.awaitingEcho = false;
+    this.pendingMove = false;
     this.timerTrack?.removeAttribute('hidden');
     this.active = true;
     this.begun = false;
@@ -91,7 +99,7 @@ export class ClownfishGame {
     this.deck = this.buildDeck();
     this.current = null;
     this.stopTimer();
-    this.clearNextTimer();
+    this.clearPendingTimers();
     this.root.classList.remove('is-won', 'is-surface');
     this.updateScore();
     this.setMessage('One word answers. Five points to clear the run.');
@@ -114,7 +122,7 @@ export class ClownfishGame {
     this.focus();
   }
 
-  startParty(state, { canPlay = false, onMove = null } = {}) {
+  startParty(state, { canPlay = false, onMove = null, remainingMs = null } = {}) {
     this.runId += 1;
     this.active = true;
     this.begun = true;
@@ -122,8 +130,9 @@ export class ClownfishGame {
     this.partyOnMove = onMove;
     this.partyCanPlay = Boolean(canPlay);
     this.answerLocked = false;
+    this.awaitingEcho = false;
     this.stopTimer();
-    this.clearNextTimer();
+    this.clearPendingTimers();
     this.deck = Array.isArray(state?.deck) && state.deck.length
       ? state.deck
       : this.buildDeck();
@@ -132,20 +141,16 @@ export class ClownfishGame {
       : 0;
     this.questionCount = this.questionIndex + 1;
     this.points = Number.isInteger(state?.points) ? state.points : 0;
+    this.turn = Number.isInteger(state?.turn) ? state.turn : 0;
     this.won = state?.status === 'won';
     this.current = this.deck[this.questionIndex] ?? this.deck[0] ?? null;
-    this.timerTrack?.setAttribute('hidden', '');
+    this.shownRevealKey = state?.reveal ? revealKey(state.reveal) : null;
+    this.partyEndsAt = endsAtFrom(remainingMs);
     this.root.classList.toggle('is-won', this.won);
     this.updateScore();
     this.scene?.reset();
     this.scene?.start();
-    this.renderPartyQuestion();
-
-    if (this.won) {
-      this.setMessage('The party reached the trench.', 'correct');
-      this.scene?.react('win');
-      this.celebrateTreasure();
-    }
+    this.presentPartyState();
   }
 
   capturePartyState() {
@@ -161,7 +166,7 @@ export class ClownfishGame {
     };
   }
 
-  applyPartyState(state, { canPlay = false } = {}) {
+  applyPartyState(state, { canPlay = false, remainingMs = null } = {}) {
     if (!this.partyMode || !state) {
       return;
     }
@@ -170,21 +175,153 @@ export class ClownfishGame {
     this.questionIndex = Number.isInteger(state.questionIndex) ? state.questionIndex : 0;
     this.questionCount = this.questionIndex + 1;
     this.points = Number.isInteger(state.points) ? state.points : 0;
+    this.turn = Number.isInteger(state.turn) ? state.turn : this.turn;
+    const wasWon = this.won;
     this.won = state.status === 'won';
     this.current = this.deck[this.questionIndex] ?? null;
-    this.partyCanPlay = Boolean(canPlay) && !this.won;
+
+    if (this.won && !wasWon && this.pendingMove) {
+      this.pendingMove = false;
+      this.celebrateTreasure();
+    }
+
+    const reveal = state.reveal && typeof state.reveal === 'object' ? state.reveal : null;
+    const key = reveal ? revealKey(reveal) : null;
+
+    if (this.awaitingEcho && key !== null && key === this.shownRevealKey) {
+      this.awaitingEcho = false;
+    }
+
+    this.partyCanPlay = Boolean(canPlay) && !this.won && !this.awaitingEcho;
     this.answerLocked = this.won;
+    this.partyEndsAt = endsAtFrom(remainingMs);
     this.stopTimer();
-    this.clearNextTimer();
+    this.clearPresentTimer();
     this.root.classList.toggle('is-won', this.won);
     this.updateScore();
+
+    if (reveal && key !== this.shownRevealKey) {
+      this.shownRevealKey = key;
+      this.awaitingEcho = false;
+      this.partyCanPlay = Boolean(canPlay) && !this.won;
+      this.showReveal(reveal);
+      this.presentTimer = window.setTimeout(() => {
+        this.presentTimer = null;
+        this.presentPartyState();
+      }, ANSWER_REVEAL_MS);
+      return;
+    }
+
+    this.presentPartyState();
+  }
+
+  presentPartyState() {
     this.renderPartyQuestion();
 
     if (this.won) {
+      this.stopTimer();
+      this.timerTrack?.setAttribute('hidden', '');
       this.setMessage('The party reached the trench.', 'correct');
       this.scene?.react('win');
-      this.celebrateTreasure();
+      return;
     }
+
+    this.syncPartyTimer();
+  }
+
+  showReveal(reveal) {
+    this.stopTimer();
+
+    if (this.question) {
+      this.question.textContent = reveal.prompt;
+    }
+
+    if (this.input) {
+      this.input.disabled = true;
+      this.input.value = reveal.typed || '';
+      this.input.classList.toggle('is-correct', Boolean(reveal.correct));
+      this.input.classList.toggle('is-wrong', !reveal.correct);
+    }
+
+    if (this.submit) {
+      this.submit.disabled = true;
+    }
+
+    this.setMessage(reveal.message, reveal.state);
+    this.scene?.react(reveal.correct ? 'correct' : 'wrong');
+  }
+
+  syncPartyTimer() {
+    this.stopTimer();
+
+    if (!this.timerTrack) {
+      return;
+    }
+
+    if (!this.active || this.won || this.partyEndsAt === null) {
+      this.timerTrack.setAttribute('hidden', '');
+      return;
+    }
+
+    this.timerTrack.removeAttribute('hidden');
+    const duration = QUESTION_SECONDS * 1000;
+    const endsAt = this.partyEndsAt;
+    const tick = () => {
+      const remaining = Math.max(0, endsAt - Date.now());
+      this.setTimer(remaining / duration, Math.ceil(remaining / 1000));
+
+      if (remaining <= 0) {
+        this.stopTimer();
+
+        if (this.partyMode && this.partyCanPlay) {
+          this.partyTimeout();
+        }
+      }
+    };
+
+    this.timerId = window.setInterval(tick, 100);
+    tick();
+  }
+
+  submitPartyAnswer(value) {
+    if (!this.partyMode || !this.partyCanPlay || this.answerLocked) {
+      return;
+    }
+
+    this.answerLocked = true;
+    this.partyCanPlay = false;
+    this.awaitingEcho = true;
+    this.pendingMove = true;
+    this.stopTimer();
+
+    if (this.input) {
+      this.input.disabled = true;
+    }
+
+    if (this.submit) {
+      this.submit.disabled = true;
+    }
+
+    this.partyOnMove?.({ move: { type: 'answer', value }, status: 'playing' });
+  }
+
+  partyTimeout() {
+    if (!this.partyMode || !this.partyCanPlay || this.answerLocked) {
+      return;
+    }
+
+    this.answerLocked = true;
+    this.partyCanPlay = false;
+    this.awaitingEcho = true;
+    this.pendingMove = true;
+    this.stopTimer();
+    this.partyOnMove?.({ move: { type: 'timeout' }, status: 'playing' });
+  }
+
+  abandonPendingMove() {
+    this.awaitingEcho = false;
+    this.pendingMove = false;
+    this.answerLocked = false;
   }
 
   setPartyTurn(canPlay) {
@@ -215,7 +352,8 @@ export class ClownfishGame {
     }
 
     if (this.questionLabel) {
-      this.questionLabel.textContent = `QUESTION ${this.questionIndex + 1}`;
+      const number = Number.isInteger(this.turn) ? this.turn + 1 : this.questionIndex + 1;
+      this.questionLabel.textContent = `QUESTION ${number}`;
     }
 
     if (this.input) {
@@ -250,11 +388,15 @@ export class ClownfishGame {
     this.partyCanPlay = false;
     this.partyOnMove = null;
     this.partyState = null;
+    this.partyEndsAt = null;
+    this.shownRevealKey = null;
+    this.awaitingEcho = false;
+    this.pendingMove = false;
     this.finishing = false;
     this.answerLocked = false;
     this.current = null;
     this.stopTimer();
-    this.clearNextTimer();
+    this.clearPendingTimers();
     this.scene?.stop();
     this.root.classList.remove('is-won', 'is-surface');
 
@@ -352,22 +494,28 @@ export class ClownfishGame {
       return;
     }
 
+    if (this.partyMode) {
+      this.submitPartyAnswer(value);
+      return;
+    }
+
     this.resolve(this.matches(value), 'typed');
   }
 
   resolve(correct, reason) {
     if (
+      this.partyMode ||
       !this.active ||
       this.won ||
       this.answerLocked ||
-      !this.current ||
-      (this.partyMode && !this.partyCanPlay)
+      !this.current
     ) {
       return;
     }
 
     this.answerLocked = true;
     this.stopTimer();
+    const typed = this.input ? this.input.value.trim() : '';
 
     if (this.input) {
       this.input.disabled = true;
@@ -382,32 +530,45 @@ export class ClownfishGame {
     const answer = this.current.answer;
     const firstQuestion = this.questionCount === 1;
     const previousPoints = this.points;
+    let message;
 
     if (correct) {
       this.points = Math.min(POINTS_TO_WIN, this.points + 1);
-      this.setMessage(`Correct — ${answer}. Down you go.`, 'correct');
+      message = `Correct — ${answer}. Down you go.`;
     } else if (firstQuestion) {
       this.points = 0;
       const verb = reason === 'timeout' ? "Time's up" : 'Not quite';
-      this.setMessage(`${verb} — ${answer}. No penalty on the first question.`, 'wrong');
+      message = `${verb} — ${answer}. No penalty on the first question.`;
     } else {
       this.points = Math.max(0, this.points - 1);
       const verb = reason === 'timeout' ? "Time's up" : 'Not quite';
-      this.setMessage(
+      message =
         previousPoints > 0 && this.points === 0
           ? `${verb} — ${answer}. Back to the reef.`
           : previousPoints === 0
             ? `${verb} — ${answer}. The current keeps you at the reef.`
-            : `${verb} — ${answer}. Drifting up.`,
-        'wrong',
-      );
+            : `${verb} — ${answer}. Drifting up.`;
     }
 
+    const messageState = correct ? 'correct' : 'wrong';
+    this.setMessage(message, messageState);
     this.updateScore();
     this.scene?.react(correct ? 'correct' : 'wrong');
 
     if (this.partyMode) {
       this.partyCanPlay = false;
+      this.partyEndsAt = null;
+      this.awaitingEcho = true;
+      const reveal = {
+        prompt: this.current.prompt,
+        typed,
+        answer,
+        correct,
+        message,
+        state: messageState,
+      };
+      this.shownRevealKey = revealKey(reveal);
+      this.clearPresentTimer();
       const status = this.points >= POINTS_TO_WIN ? 'won' : 'playing';
       let nextDeck = this.deck;
       let nextIndex = this.questionIndex + 1;
@@ -429,30 +590,33 @@ export class ClownfishGame {
         questionIndex: partyWon ? this.questionIndex : nextIndex,
         points: this.points,
         status,
+        reveal,
       };
       const runId = this.runId;
 
       this.clearNextTimer();
+      this.nextTimer = window.setTimeout(() => {
+        this.nextTimer = null;
 
-      if (partyWon) {
-        this.celebrateTreasure().then(() => {
+        if (this.runId !== runId || !this.active || !this.partyMode) {
+          return;
+        }
+
+        const send = () => {
           if (this.runId !== runId || !this.active || !this.partyMode) {
             return;
           }
 
           this.partyState = nextState;
           this.partyOnMove?.({ state: nextState, status });
-        });
-        return;
-      }
+        };
 
-      this.nextTimer = window.setTimeout(() => {
-        if (this.runId !== runId || !this.active || !this.partyMode) {
+        if (partyWon) {
+          this.celebrateTreasure().then(send);
           return;
         }
 
-        this.partyState = nextState;
-        this.partyOnMove?.({ state: nextState, status });
+        send();
       }, ANSWER_REVEAL_MS);
       return;
     }
@@ -548,6 +712,18 @@ export class ClownfishGame {
       window.clearInterval(this.timerId);
       this.timerId = null;
     }
+  }
+
+  clearPresentTimer() {
+    if (this.presentTimer) {
+      window.clearTimeout(this.presentTimer);
+      this.presentTimer = null;
+    }
+  }
+
+  clearPendingTimers() {
+    this.clearPresentTimer();
+    this.clearNextTimer();
   }
 
   clearNextTimer() {
@@ -646,6 +822,14 @@ export class ClownfishGame {
 
     return deck;
   }
+}
+
+function revealKey(reveal) {
+  return JSON.stringify(reveal);
+}
+
+function endsAtFrom(remainingMs) {
+  return Number.isFinite(remainingMs) ? Date.now() + Math.max(0, remainingMs) : null;
 }
 
 function normalizeAnswer(value) {

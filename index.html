@@ -346,7 +346,7 @@
                   data-help-game="lingo"
                 >
                   <span class="game-guide__name">Lingo Run</span>
-                  <span class="game-guide__desc">Ten questions. One wrong answer ends it.</span>
+                  <span class="game-guide__desc">Reach ten points. A wrong answer costs one.</span>
                 </button>
                 <button
                   class="game-guide__row"
@@ -517,7 +517,9 @@
             <p class="lobby-intro__copy">
               Group up to three hunters, take turns on the same shared board at each
               booth, and build one five-word Pass sentence. Every member leaves with
-              their own certificate. The party locks when the first booth is chosen.
+              their own certificate. The leader starts each round, and every turn has
+              15 seconds before it passes on. The party locks when the first booth is
+              chosen.
             </p>
 
             <form class="lobby-form" id="lobby-create-form" novalidate>
@@ -984,10 +986,10 @@
           >
             <div class="lingo-head">
               <p class="eyebrow">LINGO RUN</p>
-              <h2 id="lingo-title">Ten in a row</h2>
+              <h2 id="lingo-title">Ten points to clear</h2>
               <p>
-                Answer all ten language questions correctly. One wrong answer ends the run.
-                There is no timer, so take your time.
+                Each correct answer earns a point. A wrong answer costs one point, and the run
+                keeps going. Reach ten points to clear it. There is no timer, so take your time.
               </p>
             </div>
 
@@ -1004,7 +1006,7 @@
             </div>
 
             <div class="lingo-meta">
-              <span id="lingo-round">ROUND 1 OF 10</span>
+              <span id="lingo-round">QUESTION 1</span>
               <span id="lingo-category">VOCABULARY</span>
               <span id="lingo-score">0 / 10</span>
             </div>
@@ -1031,7 +1033,7 @@
                 aria-label="Answer choices"
               ></div>
               <p class="lingo-feedback" id="lingo-feedback" role="status" aria-live="polite">
-                Choose one answer. There is no timer.
+                Choose one answer. A wrong answer costs one point. There is no timer.
               </p>
             </div>
           </section>
@@ -1156,7 +1158,7 @@
               <span>02</span>
               <p>
                 Crack a five-letter word, trace a Word Zip path, solve a 9×9 Sudoku grid,
-                dive to five in Clownfish Run, answer ten in a row in Lingo Run, or finish a
+                dive to five in Clownfish Run, reach ten points in Lingo Run, or finish a
                 fresh crossword grid.
               </p>
             </li>
@@ -1322,9 +1324,9 @@
             </p>
           </div>
           <p class="help__note">
-            Every run draws a fresh set of ten questions. One wrong answer ends the run
-            immediately — retry from question 1 with a new set. Clear all 10 to reveal your
-            Pass Word.
+            Every run draws fresh questions. Each correct answer earns a point, and each wrong
+            answer takes one away (never below zero), but the run keeps going. Reach 10 points
+            to clear it and reveal your Pass Word.
           </p>
         </div>
 
@@ -1354,7 +1356,9 @@
             locks in green straight away, so you always know which answers are safe. If an
             earlier attempt left a complete word wrong, type over its letters and press Enter
             to check it when you are done. When the grid is full it checks your answers: wrong
-            letters turn red, and the run continues until every square is correct.
+            letters turn red, and the run continues until every square is correct. In a shared
+            party, a wrong word ends your turn: its wrong letters are cleared, so the next
+            player starts that word with a fresh try.
           </p>
         </div>
       </div>

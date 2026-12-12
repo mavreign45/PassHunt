@@ -29,6 +29,7 @@ export class CrosswordGame {
     this.selection = null;
     this.direction = 'across';
     this.mistakes = 0;
+    this.totalMistakes = 0;
     this.wrong = new Set();
     this.checked = false;
     this.locked = new Set();
@@ -76,6 +77,7 @@ export class CrosswordGame {
     this.active = true;
     this.solved = false;
     this.mistakes = 0;
+    this.totalMistakes = 0;
     this.wrong = new Set();
     this.checked = false;
     this.locked = new Set();
@@ -151,6 +153,7 @@ export class CrosswordGame {
       puzzle: this.puzzle,
       entries: this.entries.map((row) => [...row]),
       mistakes: this.mistakes,
+      totalMistakes: this.totalMistakes,
       checked: this.checked,
       wrong: [...this.wrong],
       locked: [...this.locked],
@@ -189,6 +192,9 @@ export class CrosswordGame {
 
     this.entries = state.entries.map((row) => [...row]);
     this.mistakes = Number.isInteger(state.mistakes) ? state.mistakes : 0;
+    this.totalMistakes = Number.isInteger(state.totalMistakes)
+      ? state.totalMistakes
+      : this.mistakes;
     this.checked = Boolean(state.checked);
     this.wrong = new Set(Array.isArray(state.wrong) ? state.wrong : []);
     this.locked = new Set(Array.isArray(state.locked) ? state.locked : []);
@@ -278,6 +284,7 @@ export class CrosswordGame {
     this.selection = null;
     this.wrong = new Set();
     this.mistakes = 0;
+    this.totalMistakes = 0;
     this.checked = false;
     this.locked = new Set();
     this.solvedSlots = new Set();
@@ -725,7 +732,7 @@ export class CrosswordGame {
 
     const wasFull = this.isFull();
     this.entries[row][column] = letter;
-    this.refreshWrongCells();
+    this.updateWrongAfterEdit(row, column);
     this.setMessage('');
     const solved = this.checkSolvedSlots();
     this.render();
@@ -844,20 +851,41 @@ export class CrosswordGame {
     void this.root.offsetWidth;
     this.root.classList.add('is-shaking');
     this.setMessage(
-      'Not quite — the red squares need fixing. Turn passes to the next player.',
+      'Not quite — the wrong letters were cleared. Turn passes to the next player.',
       'error',
     );
     this.finishPartyMove();
   }
 
+  clearTurnMistakes() {
+    for (const key of this.wrong) {
+      if (this.locked.has(key)) {
+        continue;
+      }
+
+      const [row, column] = key.split(':').map(Number);
+      this.entries[row][column] = '';
+    }
+
+    this.wrong = new Set();
+    this.checked = false;
+    this.totalMistakes += this.mistakes;
+    this.mistakes = 0;
+  }
+
+  partyTries() {
+    return Math.max(1, this.totalMistakes + this.mistakes + 1);
+  }
+
   finishPartyMove() {
+    this.clearTurnMistakes();
     this.render();
     const state = this.capturePartyState();
     this.partyState = state;
     this.partyOnMove?.({
       state,
       status: 'playing',
-      tries: Math.max(1, this.mistakes + 1),
+      tries: this.partyTries(),
     });
   }
 
@@ -867,7 +895,7 @@ export class CrosswordGame {
     this.partyOnMove?.({
       state,
       status: 'won',
-      tries: Math.max(1, this.mistakes + 1),
+      tries: this.partyTries(),
     });
   }
 
@@ -956,7 +984,7 @@ export class CrosswordGame {
       }
 
       this.entries[row][column] = '';
-      this.refreshWrongCells();
+      this.updateWrongAfterEdit(row, column);
       this.setMessage('');
       this.render();
       return;
@@ -979,7 +1007,7 @@ export class CrosswordGame {
 
       this.selection = { row: previous.row, column: previous.column };
       this.entries[previous.row][previous.column] = '';
-      this.refreshWrongCells();
+      this.updateWrongAfterEdit(previous.row, previous.column);
       this.setMessage('');
       this.render();
       return;
@@ -996,6 +1024,22 @@ export class CrosswordGame {
     }
 
     return true;
+  }
+
+  // Solo play marks wrong letters only when the grid is full. Between checks, a
+  // red square clears as soon as it is corrected or erased.
+  updateWrongAfterEdit(row, column) {
+    if (this.partyMode || this.isFull()) {
+      this.refreshWrongCells();
+      return;
+    }
+
+    const key = cellKey(row, column);
+    const value = this.entries[row][column];
+
+    if (this.wrong.has(key) && (!value || value === this.puzzle.grid[row][column])) {
+      this.wrong.delete(key);
+    }
   }
 
   refreshWrongCells() {

@@ -113,11 +113,14 @@ export class StageGame {
     }
 
     this.view.updateKeyboard(keyboard);
-    this.view.renderGuess(guesses.length, this.partyTyped);
 
     if (state.status === 'won' && guesses.length) {
+      this.view.finishBoard(guesses.length);
       this.view.playWinAnimation(guesses.length - 1);
+      return;
     }
+
+    this.view.renderGuess(guesses.length, this.partyTyped);
   }
 
   setPartyTurn(canPlay) {
@@ -396,6 +399,7 @@ export class StageGame {
       this.view.updateKeyboard(this.game.keyboardStates);
 
       if (outcome.status === GAME_STATUS.WON) {
+        this.view.finishBoard(outcome.rowIndex + 1);
         this.view.playWinAnimation(outcome.rowIndex);
         if (!this.isCurrent(token)) {
           return;

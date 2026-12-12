@@ -56,6 +56,7 @@ export class WordleView {
     }
 
     for (const row of this.rows) {
+      row.hidden = false;
       row.classList.remove('is-shaking');
 
       for (const tile of row.children) {
@@ -124,6 +125,12 @@ export class WordleView {
     await Promise.all(
       tiles.map((tile, column) => this.#flipTile(tile, result[column], column * 300)),
     );
+  }
+
+  finishBoard(rowCount) {
+    this.rows.forEach((row, index) => {
+      row.hidden = index >= rowCount;
+    });
   }
 
   playWinAnimation(rowIndex) {
