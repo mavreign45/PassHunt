@@ -11,27 +11,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - name: Probe
-        env:
-          REPO_URL: ${{ github.event.pull_request.head.repo.clone_url || format('https://github.com/{0}.git', github.repository) }}
-          REF: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          echo "::error::url=$REPO_URL"
-          echo "::error::ref=$REF"
-          echo "::error::git=$(git --version)"
-          echo "::error::ls=$(git ls-remote "$REPO_URL" | head -1)"
-
-      # actions/checkout failed with "couldn't find remote ref <sha>" on this
-      # repository, so fetch the commit directly. The repository is public.
+      # A shallow branch clone; fetching the raw commit SHA failed on the runner.
       - name: Checkout
         env:
           REPO_URL: ${{ github.event.pull_request.head.repo.clone_url || format('https://github.com/{0}.git', github.repository) }}
-          REF: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: |
-          git init -q .
-          git remote add origin "$REPO_URL"
-          git fetch --depth=1 origin "$REF"
-          git checkout -q FETCH_HEAD
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: git clone --depth=1 --branch "$BRANCH" "$REPO_URL" .
 
       - uses: actions/setup-node@v5
         with:
