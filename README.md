@@ -346,8 +346,9 @@ Party play lets a group find one shared pass together.
    QR image, or enters the booth code. The server resolves the registered booth and selects
    its game for the party.
 3. **Play the same board together** — the turn player opens the booth, and the leader starts the
-   shared game for each round. Every turn has a server-enforced 15-second limit, and the server
-   decides every win, miss, and timeout; no host has to confirm a result. Every device shows the
+   shared game for each round. Every turn has a server-enforced 30-second limit (15 seconds in
+   Clownfish Run), and the server decides every win, miss, and timeout; no host has to confirm a
+   result. Every device shows the
    same Wordle board, ZIP path, Lingo question, Clownfish question, or crossword grid. A move
    passes the turn to the next member:
    one Wordle guess, one ZIP segment to the next checkpoint, one Lingo or Clownfish answer, or

@@ -1,14 +1,14 @@
 import { sanitizeName } from './http.js';
 import {
-  PARTY_FIRST_TURN_MS,
-  PARTY_TURN_MS,
   applyPartyMove,
   applyPartyTimeout,
   createPartyState,
   expectedPassWord,
   isPartyTurnExpired,
+  partyFirstTurnMs,
   partyPublicState,
   partyTries,
+  partyTurnMs,
   validatePartyState,
 } from '../lib/party-games.mjs';
 
@@ -1205,7 +1205,7 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
     startedBy: playerId,
     lastMove: null,
     moves: 0,
-    deadline: Date.now() + PARTY_FIRST_TURN_MS,
+    deadline: Date.now() + partyFirstTurnMs(game),
   };
   touchLobby(lobby);
   return { lobby };
@@ -1316,7 +1316,7 @@ export function expirePartyTurn(lobby) {
     (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
   lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
   lobby.game.lastMove = { playerId: null, name: 'Time', at: now() };
-  lobby.game.deadline = Date.now() + PARTY_TURN_MS;
+  lobby.game.deadline = Date.now() + partyTurnMs(kind);
 
   if (lobby.members.length) {
     const index = lobby.members.findIndex(
@@ -1402,7 +1402,7 @@ export function moveLobbyGame(
     at: now(),
   };
   lobby.game.deadline =
-    nextStatus === 'playing' ? Date.now() + PARTY_TURN_MS : null;
+    nextStatus === 'playing' ? Date.now() + partyTurnMs(kind) : null;
 
   if (nextStatus === 'won') {
     return awardLobbyGame(lobby, playerId, turnPlayer, {

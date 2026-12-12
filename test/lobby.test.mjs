@@ -498,3 +498,39 @@ test('an active leader is not promoted', () => {
   assert.equal(promoteIdleLeader(lobby), false);
   assert.equal(lobby.leaderId, 'P-leader');
 });
+
+test('a Wordle first turn gets 33 seconds and a later turn 30', () => {
+  const state = createPartyState('wordle', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+  });
+  store.booths.W1 = { id: 'W1', game: 'wordle', title: 'Wordle', letters: 5 };
+
+  const before = Date.now();
+  const started = startLobbyStage(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    gameState: {},
+  });
+  const firstDeadline = started.lobby.game.deadline - before;
+  assert.ok(firstDeadline >= 32900 && firstDeadline < 34300, `first ${firstDeadline}ms`);
+
+  store.lobbies.ABC123.game.state = state;
+  store.lobbies.ABC123.game.deadline = Date.now() + 30000;
+
+  const guess = state.answer === 'crane' ? 'crate' : 'crane';
+  const moveBefore = Date.now();
+  const moved = moveLobbyGame(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    version: store.lobbies.ABC123.game.version,
+    move: { type: 'guess', word: guess },
+    status: 'playing',
+    tries: 1,
+  });
+
+  assert.equal(moved.error, undefined);
+  const nextDeadline = moved.lobby.game.deadline - moveBefore;
+  assert.ok(nextDeadline >= 29900 && nextDeadline < 31300, `next ${nextDeadline}ms`);
+});

@@ -145,6 +145,7 @@ class PassHuntApp {
     this.partyMovePending = false;
     this.partyCompletePending = null;
     this.partyTurnEndsAt = null;
+    this.partyTurnDuration = 30000;
     this.partyTurnNoteBase = '';
     this.partyCountdownTimer = null;
 
@@ -219,6 +220,8 @@ class PassHuntApp {
       partyTurnBar: byId('party-turn-bar'),
       partyTurnLabel: byId('party-turn-label'),
       partyTurnNote: byId('party-turn-note'),
+      partyTurnTimer: byId('party-turn-timer'),
+      partyTurnTimerBar: byId('party-turn-timer-bar'),
       partyLaunch: byId('party-launch'),
       partyLaunchCopy: byId('party-launch-copy'),
       partyLaunchBooth: byId('party-launch-booth'),
@@ -1825,6 +1828,11 @@ class PassHuntApp {
     if (!this.activeStage?.lobbyCode || !game) {
       bar.hidden = true;
       bar.classList.remove('is-my-turn', 'is-handoff');
+
+      if (this.el.partyTurnTimer) {
+        this.el.partyTurnTimer.hidden = true;
+      }
+
       this.partyTurnKey = null;
       this.partyTurnEndsAt = null;
       this.stopPartyCountdown();
@@ -1836,6 +1844,11 @@ class PassHuntApp {
       bar.classList.remove('is-my-turn');
       this.el.partyTurnLabel.textContent = 'GET READY';
       this.el.partyTurnNote.textContent = 'The shared game is starting.';
+
+      if (this.el.partyTurnTimer) {
+        this.el.partyTurnTimer.hidden = true;
+      }
+
       return;
     }
 
@@ -1856,9 +1869,15 @@ class PassHuntApp {
       ? 'YOUR MOVE'
       : `${lobby.turnPlayerName || 'Party member'} IS MOVING`;
     this.partyTurnNoteBase = notes[game.kind] || 'Take your move.';
+    this.partyTurnDuration = game.kind === 'clownfish' ? 15000 : 30000;
     this.partyTurnEndsAt = Number.isFinite(game.remainingMs)
       ? Date.now() + game.remainingMs
       : null;
+
+    if (this.el.partyTurnTimer) {
+      this.el.partyTurnTimer.hidden = false;
+    }
+
     this.renderPartyCountdown();
     this.schedulePartyCountdown();
 
@@ -1870,21 +1889,41 @@ class PassHuntApp {
   }
 
   renderPartyCountdown() {
+    const hasDeadline = Number.isFinite(this.partyTurnEndsAt);
+    const remaining = hasDeadline ? this.partyTurnEndsAt - Date.now() : 0;
+    const ratio =
+      hasDeadline && this.partyTurnDuration
+        ? Math.max(0, Math.min(1, remaining / this.partyTurnDuration))
+        : 0;
+
+    if (this.el.partyTurnTimerBar) {
+      this.el.partyTurnTimerBar.style.width = `${ratio * 100}%`;
+    }
+
+    if (this.el.partyTurnTimer) {
+      this.el.partyTurnTimer.hidden = !hasDeadline;
+      this.el.partyTurnTimer.classList.toggle(
+        'is-urgent',
+        hasDeadline && ratio <= 0.25,
+      );
+      this.el.partyTurnTimer.setAttribute(
+        'aria-valuenow',
+        String(Math.round(ratio * 100)),
+      );
+    }
+
     const note = this.el.partyTurnNote;
 
     if (!note) {
       return;
     }
 
-    if (!Number.isFinite(this.partyTurnEndsAt)) {
+    if (!hasDeadline) {
       note.textContent = this.partyTurnNoteBase;
       return;
     }
 
-    const seconds = Math.max(
-      0,
-      Math.ceil((this.partyTurnEndsAt - Date.now()) / 1000),
-    );
+    const seconds = Math.max(0, Math.ceil(remaining / 1000));
     note.textContent =
       seconds > 0
         ? `${this.partyTurnNoteBase} · ${seconds}s`
@@ -2891,7 +2930,7 @@ class PassHuntApp {
           : isClownfish
             ? `${fresh ? 'A fresh run every time. ' : ''}Answer one-word questions: correct answers dive deeper, misses and timeouts float you up. Reach 5 points to clear the run.`
             : isLingo
-              ? `${fresh ? 'Fresh questions every run. ' : ''}Each correct answer earns a point. A wrong answer costs one point, and you keep going. Reach 10 points to clear the run. There is no timer, so take your time.`
+              ? `${fresh ? 'Fresh questions every run. ' : ''}Each correct answer earns a point. A wrong answer costs one point, and you keep going. Reach 10 points to clear the run. A solo run has no timer; in a party, each turn has 30 seconds.`
               : isCrossword
                 ? `${fresh ? 'A fresh interlocking grid every run. ' : ''}Read each clue, tap a square or clue, and type the answer. Shared letters must match where answers cross. Wrong letters are marked when the grid is full, and you can keep fixing them until it is complete.`
                 : `${fresh ? 'A fresh word every run. ' : ''}Keep guessing until you find the five-letter word. There is no guess limit.`;
@@ -3958,7 +3997,7 @@ const HELP_CONTENT = Object.freeze({
   lingo: {
     kicker: 'LINGO RUN',
     title: 'Ten in a row.',
-    lead: 'Ten multiple-choice language questions. One wrong answer ends the run. There is no timer.',
+    lead: 'Ten multiple-choice language questions. One wrong answer ends the run. Solo has no timer; party turns have 30 seconds.',
   },
   crossword: {
     kicker: 'CROSSWORD BOOTH',

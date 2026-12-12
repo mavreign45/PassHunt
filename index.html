@@ -518,8 +518,8 @@
               Group up to three hunters, take turns on the same shared board at each
               booth, and build one five-word Pass sentence. Every member leaves with
               their own certificate. The leader starts each round, and every turn has
-              15 seconds before it passes on. The party locks when the first booth is
-              chosen.
+              30 seconds before it passes on (15 in Clownfish Run). The party locks when
+              the first booth is chosen.
             </p>
 
             <form class="lobby-form" id="lobby-create-form" novalidate>
@@ -752,6 +752,17 @@
         <div class="party-turn-bar" id="party-turn-bar" hidden>
           <strong id="party-turn-label">YOUR MOVE</strong>
           <span id="party-turn-note"></span>
+          <span
+            class="party-turn-timer"
+            id="party-turn-timer"
+            role="progressbar"
+            aria-label="Turn time remaining"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            aria-valuenow="100"
+          >
+            <span class="party-turn-timer__bar" id="party-turn-timer-bar"></span>
+          </span>
         </div>
 
         <main class="stage-game" id="stage-game" tabindex="-1">
@@ -989,7 +1000,8 @@
               <h2 id="lingo-title">Ten points to clear</h2>
               <p>
                 Each correct answer earns a point. A wrong answer costs one point, and the run
-                keeps going. Reach ten points to clear it. There is no timer, so take your time.
+                keeps going. Reach ten points to clear it. A solo run has no timer; in a
+                party, each turn has 30 seconds.
               </p>
             </div>
 
@@ -1033,7 +1045,7 @@
                 aria-label="Answer choices"
               ></div>
               <p class="lingo-feedback" id="lingo-feedback" role="status" aria-live="polite">
-                Choose one answer. A wrong answer costs one point. There is no timer.
+                Choose one answer. A wrong answer costs one point.
               </p>
             </div>
           </section>
@@ -1320,7 +1332,7 @@
             </div>
             <p class="help-visual__caption">
               Answer <strong>10</strong> multiple-choice language questions correctly in a
-              row. There is no timer, so you can think about every choice.
+              row. A solo run has no timer; in a party, each turn has 30 seconds.
             </p>
           </div>
           <p class="help__note">

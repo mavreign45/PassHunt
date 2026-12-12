@@ -6,6 +6,8 @@ const {
   applyPartyTimeout,
   createPartyState,
   expectedPassWord,
+  partyFirstTurnMs,
+  partyTurnMs,
   validatePartyState,
 } = await import('../lib/party-games.mjs');
 const { createZipPuzzle } = await import('../js/zip.js');
@@ -303,6 +305,16 @@ test('crossword: a timeout clears the held wrong letters and counts a mistake', 
 
 const { COMMON_ANSWERS } = await import('../js/words.js');
 const { ZIP_WORDS } = await import('../js/zip-words.js');
+
+test('turns are 30 seconds, except Clownfish at 15', () => {
+  assert.equal(partyTurnMs('wordle'), 30000);
+  assert.equal(partyTurnMs('zip'), 30000);
+  assert.equal(partyTurnMs('crossword'), 30000);
+  assert.equal(partyTurnMs('lingo'), 30000);
+  assert.equal(partyTurnMs('clownfish'), 15000);
+  assert.equal(partyFirstTurnMs('wordle'), 33000);
+  assert.equal(partyFirstTurnMs('clownfish'), 18000);
+});
 
 test('party picks avoid the recent answers', () => {
   const wordle = createPartyState('wordle', {
