@@ -24,6 +24,8 @@ const LOBBY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const LOBBY_MAX_MEMBERS = 3;
 const LOBBY_TTL_MS = 24 * 60 * 60 * 1000;
 const LOBBY_CLOSED_TTL_MS = 30 * 60 * 1000;
+const MEMBER_HEARTBEAT_MS = 20 * 1000;
+const LEADER_IDLE_MS = 2 * 60 * 1000;
 // Finished attempts older than this are dropped from the event state.
 const ATTEMPT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LOBBY_CODE_WORDS = new Set(['wordle', 'zip']);
@@ -780,6 +782,69 @@ function newLobbyCode(store) {
   return null;
 }
 
+function memberLastSeen(member) {
+  return Date.parse(member?.lastSeen || member?.joinedAt || '') || 0;
+}
+
+export function shouldTouchPresence(lobby, playerId, now = Date.now()) {
+  const member = lobby?.members?.find((entry) => entry.playerId === playerId);
+  return Boolean(member) && now - memberLastSeen(member) >= MEMBER_HEARTBEAT_MS;
+}
+
+export function touchMemberPresence(lobby, playerId, now = Date.now()) {
+  if (!shouldTouchPresence(lobby, playerId, now)) {
+    return false;
+  }
+
+  const member = lobby.members.find((entry) => entry.playerId === playerId);
+  member.lastSeen = new Date(now).toISOString();
+  return true;
+}
+
+function idleLeaderCandidate(lobby, now) {
+  if (!lobby || lobby.status !== 'active' || lobby.members.length < 2) {
+    return null;
+  }
+
+  const leader = lobby.members.find((member) => member.playerId === lobby.leaderId);
+
+  if (!leader) {
+    return lobby.members[0];
+  }
+
+  if (now - memberLastSeen(leader) < LEADER_IDLE_MS) {
+    return null;
+  }
+
+  const index = lobby.members.indexOf(leader);
+
+  for (let offset = 1; offset < lobby.members.length; offset += 1) {
+    const member = lobby.members[(index + offset) % lobby.members.length];
+
+    if (now - memberLastSeen(member) < LEADER_IDLE_MS) {
+      return member;
+    }
+  }
+
+  return null;
+}
+
+export function shouldPromoteIdleLeader(lobby, now = Date.now()) {
+  return Boolean(idleLeaderCandidate(lobby, now));
+}
+
+export function promoteIdleLeader(lobby, now = Date.now()) {
+  const candidate = idleLeaderCandidate(lobby, now);
+
+  if (!candidate) {
+    return false;
+  }
+
+  lobby.leaderId = candidate.playerId;
+  touchLobby(lobby);
+  return true;
+}
+
 function touchLobby(lobby) {
   lobby.updatedAt = now();
   lobby.version = (Number.isInteger(lobby.version) ? lobby.version : 0) + 1;
@@ -918,6 +983,7 @@ export function createLobby(
         playerId: player.id,
         name: player.name,
         joinedAt: timestamp,
+        lastSeen: timestamp,
       },
     ],
     turnIndex: 0,
@@ -990,6 +1056,7 @@ export function joinLobby(store, { code, playerId, playerName }) {
     playerId: player.id,
     name: player.name,
     joinedAt: now(),
+    lastSeen: now(),
   });
   touchLobby(lobby);
   return { lobby };
@@ -1085,13 +1152,37 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
   }
 
   // The server builds the shared state, so answers never come from a client.
+  // Remember the last few picks per booth so consecutive rounds do not repeat.
+  const boothId = normalizeBooth(lobby.stage.booth);
+  const boothRecord = boothId ? store.booths[boothId] : null;
+  const recent = Array.isArray(boothRecord?.recentParty?.[game])
+    ? boothRecord.recentParty[game]
+    : [];
   const state = createPartyState(game, {
     booth: lobby.stage.booth,
     letters: normalizeLetters(lobby.stage.letters),
+    avoid: recent,
   });
 
   if (!state) {
     return { error: 400, message: 'That party game is not supported.' };
+  }
+
+  const pick =
+    game === 'wordle'
+      ? state.answer
+      : game === 'zip'
+        ? state.word
+        : game === 'crossword'
+          ? state.puzzle?.signature
+          : null;
+
+  if (boothRecord && pick) {
+    boothRecord.recentParty = boothRecord.recentParty || {};
+    boothRecord.recentParty[game] = [
+      pick,
+      ...recent.filter((entry) => entry !== pick),
+    ].slice(0, 6);
   }
 
   const timestamp = now();
@@ -1291,7 +1382,8 @@ export function moveLobbyGame(
       name: turnPlayer.name,
       at: now(),
     };
-    lobby.game.deadline = Date.now() + PARTY_TURN_MS;
+    // A held correction keeps the original deadline so a player cannot keep
+    // extending a turn by submitting still-wrong words.
     touchLobby(lobby);
     return { lobby, status: 'playing', earnedWord: null };
   }
@@ -1389,12 +1481,12 @@ export function leaveLobby(store, { code, playerId }) {
   const currentTurn = lobbyTurnPlayer(lobby);
   const wasTurnPlayer = currentTurn?.playerId === playerId;
   lobby.members.splice(memberIndex, 1);
-  lobby.game = null;
 
   if (!lobby.members.length) {
+    lobby.game = null;
+    lobby.stage = null;
     lobby.status = 'closed';
     lobby.closedAt = now();
-    lobby.stage = null;
     touchLobby(lobby);
     return { lobby, closed: true };
   }
@@ -1404,9 +1496,12 @@ export function leaveLobby(store, { code, playerId }) {
   }
 
   if (wasTurnPlayer) {
+    // The turn player left, so the shared game cannot continue.
+    lobby.game = null;
     lobby.stage = null;
     lobby.turnIndex = memberIndex % lobby.members.length;
   } else if (currentTurn) {
+    // Everyone else keeps playing; only the turn index is repaired.
     const nextIndex = lobby.members.findIndex(
       (member) => member.playerId === currentTurn.playerId,
     );

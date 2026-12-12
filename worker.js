@@ -15,7 +15,11 @@ import {
   moveLobbyGame,
   normalizeStore,
   passLobbyTurn,
+  promoteIdleLeader,
   pruneAttempts,
+  shouldPromoteIdleLeader,
+  shouldTouchPresence,
+  touchMemberPresence,
   playerProgress,
   profileIdFromPlayerId,
   publicLobby,
@@ -1041,13 +1045,20 @@ async function handleLobbyCurrent(request, env, user) {
   const row = await getStateRowCached(env);
   const store = normalizeStore(row?.state || {});
   let lobby = currentLobbyForPlayer(store, user.playerId);
+  const needsWrite =
+    lobby &&
+    (isPartyTurnExpired(lobby) ||
+      shouldTouchPresence(lobby, user.playerId) ||
+      shouldPromoteIdleLeader(lobby));
 
-  if (lobby && isPartyTurnExpired(lobby)) {
+  if (needsWrite) {
     const result = await mutateState(env, (freshStore) => {
       const freshLobby = currentLobbyForPlayer(freshStore, user.playerId);
 
       if (freshLobby) {
         expirePartyTurn(freshLobby);
+        touchMemberPresence(freshLobby, user.playerId);
+        promoteIdleLeader(freshLobby);
       }
 
       return { lobby: freshLobby };
@@ -1066,7 +1077,20 @@ async function handleLobbyGet(request, env, user, code) {
   const store = normalizeStore(row?.state || {});
   let lobby = findLobbyByCode(store, code);
 
-  if (lobby && isPartyTurnExpired(lobby)) {
+  if (!lobby) {
+    return json({ error: 'That party could not be found.' }, 404);
+  }
+
+  if (!lobby.members.some((member) => member.playerId === user.playerId)) {
+    return json({ error: 'You are not a member of that party.' }, 403);
+  }
+
+  const needsPresenceWrite =
+    isPartyTurnExpired(lobby) ||
+    shouldTouchPresence(lobby, user.playerId) ||
+    shouldPromoteIdleLeader(lobby);
+
+  if (needsPresenceWrite) {
     const result = await mutateState(env, (freshStore) => {
       const freshLobby = findLobbyByCode(freshStore, code);
 
@@ -1075,6 +1099,8 @@ async function handleLobbyGet(request, env, user, code) {
       }
 
       expirePartyTurn(freshLobby);
+      touchMemberPresence(freshLobby, user.playerId);
+      promoteIdleLeader(freshLobby);
       return { lobby: freshLobby };
     });
 
@@ -1083,14 +1109,6 @@ async function handleLobbyGet(request, env, user, code) {
     }
 
     lobby = result.lobby ?? lobby;
-  }
-
-  if (!lobby) {
-    return json({ error: 'That party could not be found.' }, 404);
-  }
-
-  if (!lobby.members.some((member) => member.playerId === user.playerId)) {
-    return json({ error: 'You are not a member of that party.' }, 403);
   }
 
   const since = new URL(request.url).searchParams.get('since');
@@ -1807,17 +1825,18 @@ async function serveAsset(request, env, url, pathname) {
 async function sweepLobbies(env) {
   const row = await getStateRow(env);
   const store = normalizeStore(row?.state || {});
-  const expired = Object.values(store.lobbies).some((lobby) =>
-    isPartyTurnExpired(lobby),
+  const needsSweep = Object.values(store.lobbies).some(
+    (lobby) => isPartyTurnExpired(lobby) || shouldPromoteIdleLeader(lobby),
   );
 
-  if (!expired) {
+  if (!needsSweep) {
     return;
   }
 
   await mutateState(env, (freshStore) => {
     for (const lobby of Object.values(freshStore.lobbies)) {
       expirePartyTurn(lobby);
+      promoteIdleLeader(lobby);
     }
 
     return { swept: true };

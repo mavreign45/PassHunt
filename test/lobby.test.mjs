@@ -399,3 +399,102 @@ test('finished attempts older than the retention window are pruned', () => {
   assert.equal(removed, 1);
   assert.deepEqual(store.attempts.map((attempt) => attempt.id), ['A2', 'A3']);
 });
+
+const { leaveLobby, promoteIdleLeader } = await import('../worker/engine.js');
+
+test('a non-turn member leaving keeps the shared game running', () => {
+  const state = createPartyState('wordle', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+    game: {
+      kind: 'wordle',
+      state,
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: Date.now() + 15000,
+    },
+  });
+
+  const result = leaveLobby(store, { code: 'ABC123', playerId: 'P-two' });
+
+  assert.equal(result.error, undefined);
+  assert.ok(result.lobby.game);
+  assert.equal(result.lobby.stage.game, 'wordle');
+  assert.equal(result.lobby.turnIndex, 0);
+});
+
+test('the turn player leaving ends the shared game', () => {
+  const state = createPartyState('wordle', {});
+  const store = twoMemberStore({
+    turnIndex: 0,
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+    game: {
+      kind: 'wordle',
+      state,
+      status: 'playing',
+      version: 1,
+      startedAt: new Date().toISOString(),
+      startedBy: 'P-leader',
+      lastMove: null,
+      moves: 0,
+      deadline: Date.now() + 15000,
+    },
+  });
+
+  const result = leaveLobby(store, { code: 'ABC123', playerId: 'P-leader' });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.lobby.game, null);
+  assert.equal(result.lobby.stage, null);
+  assert.equal(result.lobby.leaderId, 'P-two');
+});
+
+test('a second game on the same booth avoids the previous Wordle answer', () => {
+  const store = twoMemberStore({
+    stage: { booth: 'W1', title: 'Wordle', game: 'wordle', letters: 5 },
+  });
+  store.booths.W1 = { id: 'W1', game: 'wordle', title: 'Wordle', letters: 5 };
+
+  const first = startLobbyStage(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    gameState: {},
+  });
+  const firstAnswer = first.lobby.game.state.answer;
+  store.lobbies.ABC123.game = null;
+
+  const second = startLobbyStage(store, {
+    code: 'ABC123',
+    playerId: 'P-leader',
+    gameState: {},
+  });
+
+  assert.equal(second.error, undefined);
+  assert.notEqual(second.lobby.game.state.answer, firstAnswer);
+});
+
+test('an idle leader hands leadership to an active member', () => {
+  const store = twoMemberStore({ turnIndex: 0 });
+  const lobby = store.lobbies.ABC123;
+  lobby.members[0].lastSeen = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+  lobby.members[1].lastSeen = new Date().toISOString();
+
+  assert.equal(promoteIdleLeader(lobby), true);
+  assert.equal(lobby.leaderId, 'P-two');
+  assert.equal(lobby.version, 2);
+});
+
+test('an active leader is not promoted', () => {
+  const store = twoMemberStore({ turnIndex: 0 });
+  const lobby = store.lobbies.ABC123;
+  lobby.members[0].lastSeen = new Date().toISOString();
+  lobby.members[1].lastSeen = new Date().toISOString();
+
+  assert.equal(promoteIdleLeader(lobby), false);
+  assert.equal(lobby.leaderId, 'P-leader');
+});

@@ -2725,8 +2725,20 @@ async function handleApi(request, response, pathname) {
 
     const lobby = currentLobbyForPlayer(user.playerId);
 
-    if (lobby && expirePartyTurn(lobby)) {
-      await persist();
+    if (lobby) {
+      let changed = expirePartyTurn(lobby);
+
+      if (lobbyEngine?.touchMemberPresence(lobby, user.playerId)) {
+        changed = true;
+      }
+
+      if (lobbyEngine?.promoteIdleLeader(lobby)) {
+        changed = true;
+      }
+
+      if (changed) {
+        await persist();
+      }
     }
 
     sendJson(response, 200, {
@@ -2821,7 +2833,17 @@ async function handleApi(request, response, pathname) {
         return;
       }
 
-      if (expirePartyTurn(lobby)) {
+      let touched = expirePartyTurn(lobby);
+
+      if (lobbyEngine?.touchMemberPresence(lobby, user.playerId)) {
+        touched = true;
+      }
+
+      if (lobbyEngine?.promoteIdleLeader(lobby)) {
+        touched = true;
+      }
+
+      if (touched) {
         await persist();
       }
 
@@ -3319,6 +3341,10 @@ async function main() {
 
     for (const lobby of Object.values(store.lobbies)) {
       if (expirePartyTurn(lobby)) {
+        changed = true;
+      }
+
+      if (lobbyEngine?.promoteIdleLeader(lobby)) {
         changed = true;
       }
     }

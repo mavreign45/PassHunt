@@ -288,3 +288,38 @@ test('the crossword bank is pre-generated and used', () => {
   const state = createPartyState('crossword', {});
   assert.ok(CROSSWORD_BANK.some((puzzle) => puzzle.signature === state.puzzle.signature));
 });
+
+test('crossword: a timeout clears the held wrong letters and counts a mistake', () => {
+  const state = createPartyState('crossword', {});
+  const { entries, slot } = wrongWordEntries(state);
+  const previous = { ...state, entries, mistakes: 0, locked: [], checked: true, wrong: [slot.cells[0].row + ':' + slot.cells[0].column] };
+  const result = applyPartyTimeout('crossword', previous);
+
+  assert.equal(result.state.entries[slot.cells[0].row][slot.cells[0].column], '');
+  assert.equal(result.state.wrong.length, 0);
+  assert.equal(result.state.mistakes, 1);
+  assert.equal(result.status, 'playing');
+});
+
+const { COMMON_ANSWERS } = await import('../js/words.js');
+const { ZIP_WORDS } = await import('../js/zip-words.js');
+
+test('party picks avoid the recent answers', () => {
+  const wordle = createPartyState('wordle', {
+    avoid: COMMON_ANSWERS.filter((word) => word !== 'crane'),
+  });
+  assert.equal(wordle.answer, 'crane');
+
+  const target = ZIP_WORDS[5][0].word;
+  const zip = createPartyState('zip', {
+    booth: 'W1',
+    letters: 5,
+    avoid: ZIP_WORDS[5].slice(1).map((entry) => entry.word),
+  });
+  assert.equal(zip.word, target);
+
+  const crossword = createPartyState('crossword', {
+    avoid: CROSSWORD_BANK.slice(1).map((puzzle) => puzzle.signature),
+  });
+  assert.equal(crossword.puzzle.signature, CROSSWORD_BANK[0].signature);
+});
