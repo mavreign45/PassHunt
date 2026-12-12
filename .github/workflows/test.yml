@@ -11,10 +11,22 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      # actions/checkout failed with "couldn't find remote ref <sha>" on this
+      # repository, so fetch the commit directly. The repository is public.
+      - name: Checkout
+        env:
+          REPO_URL: ${{ github.event.pull_request.head.repo.clone_url || format('https://github.com/{0}.git', github.repository) }}
+          REF: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git fetch --depth=1 origin "$REF"
+          git checkout -q FETCH_HEAD
+
       - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
+
       - run: npm ci
       - run: npm test
