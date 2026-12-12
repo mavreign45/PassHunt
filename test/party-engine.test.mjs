@@ -280,7 +280,11 @@ test('crossword: pressing enter on a wrong word costs a mistake and clears it', 
 const { CROSSWORD_BANK } = await import('../lib/crossword-bank.mjs');
 
 test('the crossword bank is pre-generated and used', () => {
-  assert.ok(CROSSWORD_BANK.length >= 8);
+  assert.ok(CROSSWORD_BANK.length >= 50);
+  assert.equal(
+    new Set(CROSSWORD_BANK.map((puzzle) => puzzle.signature)).size,
+    CROSSWORD_BANK.length,
+  );
   const state = createPartyState('crossword', {});
   assert.ok(CROSSWORD_BANK.some((puzzle) => puzzle.signature === state.puzzle.signature));
 });
