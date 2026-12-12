@@ -357,3 +357,50 @@ test('solo: correcting a red square clears its red mark', () => {
 
   assert.equal(game.wrong.has(key), false);
 });
+
+test('party: a public puzzle grants the next turn to a second player', () => {
+  const puzzle = createFallbackCrosswordPuzzle();
+  const publicPuzzle = {
+    public: true,
+    rows: puzzle.rows,
+    cols: puzzle.cols,
+    grid: puzzle.grid.map((row) => row.map(Boolean)),
+    numbers: puzzle.numbers,
+    slots: puzzle.slots.map(({ answer, ...slot }) => slot),
+  };
+  const entries = publicPuzzle.grid.map((row) => row.map(() => ''));
+  const game = new CrosswordGame({ onFinish: () => {} });
+
+  game.startParty(
+    {
+      puzzle: publicPuzzle,
+      entries,
+      mistakes: 0,
+      checked: false,
+      wrong: [],
+      locked: [],
+      solvedSlots: [],
+      status: 'playing',
+    },
+    { canPlay: false, onMove: () => {} },
+  );
+
+  assert.equal(game.partyCanPlay, false);
+
+  game.applyPartyState(
+    {
+      puzzle: publicPuzzle,
+      entries,
+      mistakes: 0,
+      checked: false,
+      wrong: [],
+      locked: [],
+      solvedSlots: [],
+      status: 'playing',
+    },
+    { canPlay: true },
+  );
+
+  assert.equal(game.partyCanPlay, true);
+  assert.ok(game.selection, 'the next player gets a starting square');
+});

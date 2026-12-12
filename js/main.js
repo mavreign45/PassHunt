@@ -171,6 +171,7 @@ class PassHuntApp {
     this.updateProfileButton();
     this.musicReady = this.loadTracks();
     this.buildId = null;
+    this.updatePrompted = null;
     this.updateTimer = null;
     this.startUpdateTimer();
     setUnauthorizedHandler(() => this.handleUnauthorized());
@@ -499,6 +500,10 @@ class PassHuntApp {
       }
 
       if (this.currentScreen === 'stage' || document.querySelector('dialog[open]')) {
+        if (this.updatePrompted !== build) {
+          this.updatePrompted = build;
+          this.showToast('A new version is ready. Reload when this round ends.');
+        }
         return;
       }
 
