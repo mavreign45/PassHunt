@@ -1458,15 +1458,14 @@ class PassHuntApp {
         if (this.partyGameVersion !== lobby.lastGame.version) {
           this.applyPartyGameState(lobby.lastGame, false, { force: true });
         }
-      }
-
-      if (
+      } else if (
         this.partyGameVersion !== null &&
         !this.partyMovePending &&
         !this.winPopupPending &&
-        !this.lobbyResult &&
-        !lobby.lastGame
+        !this.lobbyResult
       ) {
+        // Only leave the stage when there is neither a live game nor a final
+        // board waiting to be shown.
         this.exitPartyStage(lobby);
       }
 
