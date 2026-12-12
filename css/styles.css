@@ -3442,6 +3442,10 @@ html[data-theme='dark'] .crossword-cell.is-blocked {
   color: var(--correct);
 }
 
+.crossword-stage.is-waiting .crossword-keyboard {
+  opacity: 0.55;
+}
+
 .crossword-stage.is-won .crossword-cell {
   border-color: color-mix(in srgb, var(--correct) 40%, var(--line));
 }

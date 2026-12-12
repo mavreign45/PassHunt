@@ -404,3 +404,32 @@ test('party: a public puzzle grants the next turn to a second player', () => {
   assert.equal(game.partyCanPlay, true);
   assert.ok(game.selection, 'the next player gets a starting square');
 });
+
+test('party: a waiting player can keep a clue selected for reading', () => {
+  const moves = [];
+  const game = new CrosswordGame({ onFinish: () => {} });
+  const puzzle = createFallbackCrosswordPuzzle();
+  game.startParty({ puzzle }, { canPlay: false, onMove: (move) => moves.push(move) });
+
+  const slot = slotByAnswer(puzzle, 'MARS');
+  game.selectSlot(slot);
+  const selected = { ...game.selection };
+
+  game.applyPartyState(
+    {
+      puzzle,
+      entries: puzzle.grid.map((row) => row.map(() => '')),
+      mistakes: 0,
+      checked: false,
+      wrong: [],
+      locked: [],
+      solvedSlots: [],
+      status: 'playing',
+    },
+    { canPlay: false },
+  );
+
+  assert.deepEqual(game.selection, selected);
+  assert.equal(game.partyCanPlay, false);
+  assert.equal(moves.length, 0);
+});

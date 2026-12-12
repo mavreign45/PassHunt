@@ -211,10 +211,6 @@ export class CrosswordGame {
       this.selectDefaultPartyCell();
     }
 
-    if (!this.partyCanPlay) {
-      this.selection = null;
-    }
-
     this.render();
 
     if (this.solved) {
@@ -242,9 +238,7 @@ export class CrosswordGame {
 
     this.partyCanPlay = Boolean(canPlay) && !this.solved;
 
-    if (!this.partyCanPlay) {
-      this.selection = null;
-    } else if (!this.selection) {
+    if (this.partyCanPlay && !this.selection) {
       this.selectDefaultPartyCell();
     }
 
@@ -254,7 +248,7 @@ export class CrosswordGame {
       this.setMessage('Your turn: fill in a whole word. Your turn ends when it is complete.');
       this.focus();
     } else if (!this.solved) {
-      this.setMessage('Waiting for the next player.');
+      this.setMessage('Waiting for the next player. Tap a clue to read it.');
     }
   }
 
@@ -462,8 +456,7 @@ export class CrosswordGame {
     if (
       !cell ||
       !this.board.contains(cell) ||
-      !this.isPlaying ||
-      (this.partyMode && !this.partyCanPlay)
+      !this.isPlaying
     ) {
       return;
     }
@@ -477,8 +470,7 @@ export class CrosswordGame {
     if (
       !button ||
       !this.clueList?.contains(button) ||
-      !this.isPlaying ||
-      (this.partyMode && !this.partyCanPlay)
+      !this.isPlaying
     ) {
       return;
     }
@@ -518,7 +510,6 @@ export class CrosswordGame {
   handlePhysicalKey(event) {
     if (
       !this.isPlaying ||
-      (this.partyMode && !this.partyCanPlay) ||
       event.defaultPrevented ||
       event.metaKey ||
       event.ctrlKey ||
@@ -1175,6 +1166,8 @@ export class CrosswordGame {
     if (!this.puzzle || !this.cells.length) {
       return;
     }
+
+    this.root.classList.toggle('is-waiting', this.partyMode && !this.partyCanPlay);
 
     const slot = this.activeSlot();
     const activeCells = new Set(
