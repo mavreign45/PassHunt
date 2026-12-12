@@ -17,3 +17,7 @@ BUILD_ID = "worker-1"
 #   npx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 #   npx wrangler secret put HOST_PASSWORD
 #   npx wrangler secret put HOST_COOKIE_SECRET
+
+# Sweeps missed 15-second turns even when every client is closed.
+[triggers]
+crons = ["* * * * *"]

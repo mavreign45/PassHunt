@@ -380,3 +380,22 @@ test('replaying a cleared booth keeps its word and is accepted', () => {
   assert.equal(result.status, 'won');
   assert.equal(result.code, 'alpha');
 });
+
+const { pruneAttempts } = await import('../worker/engine.js');
+
+test('finished attempts older than the retention window are pruned', () => {
+  const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000).toISOString();
+  const recent = new Date().toISOString();
+  const store = {
+    attempts: [
+      { id: 'A1', status: 'won', startedAt: old, endedAt: old },
+      { id: 'A2', status: 'playing', startedAt: old },
+      { id: 'A3', status: 'lost', startedAt: recent, endedAt: recent },
+    ],
+  };
+
+  const removed = pruneAttempts(store);
+
+  assert.equal(removed, 1);
+  assert.deepEqual(store.attempts.map((attempt) => attempt.id), ['A2', 'A3']);
+});

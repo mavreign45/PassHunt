@@ -15,6 +15,7 @@ import {
   moveLobbyGame,
   normalizeStore,
   passLobbyTurn,
+  pruneAttempts,
   playerProgress,
   profileIdFromPlayerId,
   publicLobby,
@@ -440,6 +441,7 @@ async function mutateState(env, mutator) {
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const row = await getStateRow(env);
     const store = normalizeStore(row?.state || {});
+    pruneAttempts(store);
     const result = mutator(store);
 
     if (result?.error) {
@@ -1802,7 +1804,31 @@ async function serveAsset(request, env, url, pathname) {
   });
 }
 
+async function sweepLobbies(env) {
+  const row = await getStateRow(env);
+  const store = normalizeStore(row?.state || {});
+  const expired = Object.values(store.lobbies).some((lobby) =>
+    isPartyTurnExpired(lobby),
+  );
+
+  if (!expired) {
+    return;
+  }
+
+  await mutateState(env, (freshStore) => {
+    for (const lobby of Object.values(freshStore.lobbies)) {
+      expirePartyTurn(lobby);
+    }
+
+    return { swept: true };
+  });
+}
+
 export default {
+  async scheduled(event, env, ctx) {
+    await sweepLobbies(env);
+  },
+
   async fetch(request, env) {
     const url = new URL(request.url);
 

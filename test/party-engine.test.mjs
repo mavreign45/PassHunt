@@ -276,3 +276,11 @@ test('crossword: pressing enter on a wrong word costs a mistake and clears it', 
   assert.equal(forced.state.mistakes, 1);
   assert.equal(forced.state.entries[slot.cells[0].row][slot.cells[0].column], '');
 });
+
+const { CROSSWORD_BANK } = await import('../lib/crossword-bank.mjs');
+
+test('the crossword bank is pre-generated and used', () => {
+  assert.ok(CROSSWORD_BANK.length >= 8);
+  const state = createPartyState('crossword', {});
+  assert.ok(CROSSWORD_BANK.some((puzzle) => puzzle.signature === state.puzzle.signature));
+});

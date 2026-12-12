@@ -24,10 +24,8 @@ const COOKIE_SECURE_SETTING =
 const MAX_BODY = 512 * 1024;
 const MAX_PICTURE_LENGTH = 300 * 1024;
 const PASS_WORD_COUNT = 5;
-// The shared engine owns the real values; these mirror them for the local server.
-const PARTY_TURN_MS = 15000;
-const PARTY_FIRST_TURN_MS = 18000;
 let partyGames = null;
+let lobbyEngine = null;
 const PERSIST_DEBOUNCE_MS = Math.max(
   50,
   Math.min(5000, Number(process.env.PERSIST_DEBOUNCE_MS) || 200),
@@ -245,6 +243,10 @@ function schedulePersist(delay = PERSIST_DEBOUNCE_MS) {
 // Mutations are coalesced into one Supabase write. The in-memory store remains
 // authoritative, so player requests never wait for the database round trip.
 function persist() {
+  if (lobbyEngine) {
+    lobbyEngine.pruneAttempts(store);
+  }
+
   persistDirty = true;
   schedulePersist();
 }
@@ -949,25 +951,7 @@ function abandonAttempt({ playerId, booth, attemptId }) {
   return attempt;
 }
 
-function normalizeLobbyCode(value) {
-  const code = String(value ?? '')
-    .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '')
-    .slice(0, 6);
 
-  return LOBBY_CODE_PATTERN.test(code) ? code : null;
-}
-
-function normalizeLobbyPassPhrase(value) {
-  if (!Array.isArray(value) || value.length !== PASS_WORD_COUNT) {
-    return null;
-  }
-
-  const words = value.map((word) => String(word ?? '').trim().toLowerCase());
-
-  return words.every((word) => /^[a-z]{1,24}$/.test(word)) ? words : null;
-}
 
 function lobbyTurnPlayer(lobby) {
   if (!lobby?.members?.length) {
@@ -978,13 +962,21 @@ function lobbyTurnPlayer(lobby) {
 }
 
 function findLobbyByCode(value) {
-  const code = normalizeLobbyCode(value);
-  return code ? store.lobbies[code] || null : null;
+  return lobbyEngine ? lobbyEngine.findLobbyByCode(store, value) : null;
 }
 
-function sharesLobbyWith(viewerId, playerId) {
-  const lobby = findLobbyForPlayer(viewerId);
-  return Boolean(lobby?.members.some((member) => member.playerId === playerId));
+
+
+
+
+
+function playerPictureUrl(playerId) {
+  return profileIdFromPlayerId(playerId) ? `/api/players/${playerId}/picture` : '';
+}
+
+function profileIdFromPlayerId(playerId) {
+  const match = /^P-([A-Za-z0-9_-]{1,36})$/.exec(String(playerId ?? ''));
+  return match ? match[1] : null;
 }
 
 function findLobbyForPlayer(playerId) {
@@ -1001,698 +993,60 @@ function findLobbyForPlayer(playerId) {
   );
 }
 
-function pruneLobbies() {
-  const timestamp = Date.now();
-
-  for (const [code, lobby] of Object.entries(store.lobbies)) {
-    if (!lobby || typeof lobby !== 'object') {
-      delete store.lobbies[code];
-      continue;
-    }
-
-    const lastUpdate = Date.parse(lobby.updatedAt || lobby.createdAt || '') || 0;
-    const age = timestamp - lastUpdate;
-    const expired =
-      (lobby.status === 'closed' && age > LOBBY_CLOSED_TTL_MS) ||
-      (lobby.status !== 'closed' && age > LOBBY_TTL_MS);
-
-    if (expired) {
-      delete store.lobbies[code];
-    }
-  }
-}
-
-function newLobbyCode() {
-  for (let attempt = 0; attempt < 24; attempt += 1) {
-    let code = '';
-
-    for (let index = 0; index < 6; index += 1) {
-      code += LOBBY_CODE_ALPHABET[crypto.randomInt(LOBBY_CODE_ALPHABET.length)];
-    }
-
-    if (!store.lobbies[code]) {
-      return code;
-    }
-  }
-
-  return null;
-}
-
-function touchLobby(lobby) {
-  lobby.updatedAt = now();
-  lobby.version = (Number.isInteger(lobby.version) ? lobby.version : 0) + 1;
-  return lobby;
-}
-
-function playerPictureUrl(playerId) {
-  return profileIdFromPlayerId(playerId) ? `/api/players/${playerId}/picture` : '';
-}
-
-function profileIdFromPlayerId(playerId) {
-  const match = /^P-([A-Za-z0-9_-]{1,36})$/.exec(String(playerId ?? ''));
-  return match ? match[1] : null;
+function sharesLobbyWith(viewerId, playerId) {
+  const lobby = findLobbyForPlayer(viewerId);
+  return Boolean(lobby?.members.some((member) => member.playerId === playerId));
 }
 
 function publicLobby(lobby, viewerId) {
-  const turnPlayer = lobbyTurnPlayer(lobby);
-  const leader = lobby.members.find((member) => member.playerId === lobby.leaderId) || null;
-
-  return {
-    code: lobby.code,
-    name: lobby.name,
-    status: lobby.status,
-    version: Number.isInteger(lobby.version) ? lobby.version : 0,
-    createdAt: lobby.createdAt,
-    updatedAt: lobby.updatedAt,
-    completedAt: lobby.completedAt || null,
-    leaderId: lobby.leaderId,
-    leaderName: leader?.name || 'Leader',
-    turnPlayerId: turnPlayer?.playerId || null,
-    turnPlayerName: turnPlayer?.name || null,
-    turnIndex: lobby.turnIndex,
-    wordsRequired: PASS_WORD_COUNT,
-    members: lobby.members.map((member) => ({
-      id: member.playerId,
-      name: member.name,
-      picture: playerPictureUrl(member.playerId),
-      joinedAt: member.joinedAt,
-      isLeader: member.playerId === lobby.leaderId,
-      isTurn: member.playerId === turnPlayer?.playerId,
-    })),
-    stage: lobby.stage
-      ? {
-          booth: lobby.stage.booth,
-          title: lobby.stage.title,
-          game: normalizeGame(lobby.stage.game),
-          letters: normalizeLetters(lobby.stage.letters),
-          selectedAt: lobby.stage.selectedAt,
-          startedAt: lobby.stage.startedAt || null,
-          attempts: Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0,
-        }
-      : null,
-    game: lobby.game
-      ? {
-          kind: normalizeGame(lobby.game.kind || lobby.stage?.game),
-          state: partyGames
-            ? partyGames.partyPublicState(
-                normalizeGame(lobby.game.kind || lobby.stage?.game),
-                lobby.game.state,
-              )
-            : lobby.game.state,
-          status: lobby.game.status || 'playing',
-          version: Number.isInteger(lobby.game.version) ? lobby.game.version : 0,
-          startedAt: lobby.game.startedAt || null,
-          startedBy: lobby.game.startedBy || null,
-          lastMove: lobby.game.lastMove || null,
-          remainingMs: Number.isFinite(lobby.game.deadline)
-            ? Math.max(0, lobby.game.deadline - Date.now())
-            : null,
-        }
-      : null,
-    collected: lobby.collected.map((entry, index) => ({
-      slot: index + 1,
-      booth: entry.booth,
-      title: entry.title,
-      code: entry.code,
-      completedBy: entry.completedBy,
-      completedByName: entry.completedByName || 'Hunter',
-      completedAt: entry.completedAt,
-      tries: entry.tries ?? 1,
-      foundWord: entry.foundWord || null,
-    })),
-    viewer: {
-      id: viewerId,
-      isLeader: lobby.leaderId === viewerId,
-      isTurn: turnPlayer?.playerId === viewerId,
-      isMember: lobby.members.some((member) => member.playerId === viewerId),
-    },
-  };
+  return lobbyEngine.publicLobby(lobby, viewerId);
 }
 
-function createLobby({ playerId, playerName, name, passPhrase, fallbackPassPhrase }) {
-  const player = upsertPlayer(playerId, playerName);
-
-  if (!player) {
-    return { error: 400, message: 'That player could not be identified.' };
-  }
-
-  const words =
-    normalizeLobbyPassPhrase(passPhrase) ||
-    normalizeLobbyPassPhrase(fallbackPassPhrase);
-
-  if (!words) {
-    return {
-      error: 400,
-      message: 'Save a five-word Pass sentence in your profile before starting a party.',
-    };
-  }
-
-  pruneLobbies();
-  const existing = findLobbyForPlayer(player.id);
-
-  if (existing) {
-    return { lobby: existing, existing: true };
-  }
-
-  const code = newLobbyCode();
-
-  if (!code) {
-    return { error: 503, message: 'Could not create a party code. Try again.' };
-  }
-
-  const timestamp = now();
-  const lobby = {
-    id: `L${store.nextLobby}`,
-    code,
-    name: cleanTitle(name, `${player.name}'s party`),
-    leaderId: player.id,
-    createdAt: timestamp,
-    updatedAt: timestamp,
-    version: 1,
-    status: 'active',
-    members: [
-      {
-        playerId: player.id,
-        name: player.name,
-        joinedAt: timestamp,
-      },
-    ],
-    turnIndex: 0,
-    stage: null,
-    game: null,
-    passPhrase: words,
-    collected: [],
-    completedAt: null,
-  };
-
-  store.nextLobby += 1;
-  store.lobbies[code] = lobby;
-  return { lobby };
+function createLobby(args) {
+  return lobbyEngine.createLobby(store, args);
 }
 
-function lobbyHasStarted(lobby) {
-  return Boolean(
-    lobby?.stage ||
-      lobby?.game ||
-      (Array.isArray(lobby?.collected) && lobby.collected.length > 0),
-  );
+
+function joinLobby(args) {
+  return lobbyEngine.joinLobby(store, args);
 }
 
-function joinLobby({ code, playerId, playerName }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'No party matches that code.' };
-  }
-
-  if (lobby.status === 'closed') {
-    return { error: 410, message: 'That party has ended.' };
-  }
-
-  const player = upsertPlayer(playerId, playerName);
-
-  if (!player) {
-    return { error: 400, message: 'That player could not be identified.' };
-  }
-
-  if (lobby.members.some((member) => member.playerId === player.id)) {
-    return { lobby };
-  }
-
-  if (lobby.status === 'complete') {
-    return { error: 409, message: 'That party has already finished its pass.' };
-  }
-
-  if (lobbyHasStarted(lobby)) {
-    return {
-      error: 409,
-      message: 'That party has already started. Ask the leader to create a new party.',
-    };
-  }
-
-  if (lobby.members.length >= LOBBY_MAX_MEMBERS) {
-    return { error: 409, message: 'That party is full.' };
-  }
-
-  const other = findLobbyForPlayer(player.id);
-
-  if (other && other.code !== lobby.code) {
-    return {
-      error: 409,
-      message: 'Leave your current party before joining another one.',
-    };
-  }
-
-  lobby.members.push({
-    playerId: player.id,
-    name: player.name,
-    joinedAt: now(),
-  });
-  touchLobby(lobby);
-  return { lobby };
+function selectLobbyStage(args) {
+  return lobbyEngine.selectLobbyStage(store, args);
 }
 
-function selectLobbyStage({ code, playerId, booth }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.status === 'complete') {
-    return { error: 409, message: 'This party has already completed its pass.' };
-  }
-
-  if (lobby.status !== 'active') {
-    return { error: 410, message: 'That party has ended.' };
-  }
-
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  if (lobby.leaderId !== playerId && turnPlayer?.playerId !== playerId) {
-    return {
-      error: 403,
-      message: 'Only the party leader or the current turn player can choose the next booth.',
-    };
-  }
-
-  if (lobby.stage) {
-    return { error: 409, message: 'This party already has a booth in play.' };
-  }
-
-  if (lobby.collected.length >= PASS_WORD_COUNT) {
-    return { error: 409, message: 'This party has already collected all five Pass Words.' };
-  }
-
-  const boothRecord = findBoothByValue(booth);
-
-  if (!boothRecord) {
-    return { error: 404, message: 'That booth is not registered on this server.' };
-  }
-
-  if (lobby.collected.some((entry) => entry.booth === boothRecord.id)) {
-    return { error: 409, message: 'This party already cleared that booth.' };
-  }
-
-  const game = normalizeGame(boothRecord.game);
-  lobby.game = null;
-  lobby.stage = {
-    booth: boothRecord.id,
-    title: boothRecord.title || `Pass Hunt ${boothRecord.id}`,
-    game,
-    letters: game === 'zip' ? normalizeLetters(boothRecord.letters) : 5,
-    selectedAt: now(),
-    selectedBy: playerId,
-    startedAt: null,
-    startedBy: null,
-    word: null,
-    attempts: 0,
-  };
-  touchLobby(lobby);
-  return { lobby };
+function startLobbyStage(args) {
+  return lobbyEngine.startLobbyStage(store, args);
 }
 
-function startLobbyStage({ code, playerId, word, category, gameState }) {
-  const lobby = findLobbyByCode(code);
 
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.status !== 'active') {
-    return { error: 410, message: 'That party is not accepting plays.' };
-  }
-
-  if (lobby.leaderId !== playerId) {
-    return { error: 403, message: 'Only the party leader can start the shared game.' };
-  }
-
-  if (!lobby.stage) {
-    return { error: 409, message: 'No booth is selected for this party.' };
-  }
-
-  if (lobby.game) {
-    return { error: 409, message: 'This party game is already running.' };
-  }
-
-  const game = normalizeGame(lobby.stage.game);
-
-  if (!isRecord(gameState) || !['wordle', 'zip', 'crossword', 'clownfish', 'lingo'].includes(game)) {
-    return { error: 400, message: 'That party game is not supported.' };
-  }
-
-  // The server builds the shared state, so answers never come from a client.
-  const state = partyGames?.createPartyState(game, {
-    booth: lobby.stage.booth,
-    letters: normalizeLetters(lobby.stage.letters),
-  });
-
-  if (!state) {
-    return { error: 400, message: 'That party game is not supported.' };
-  }
-
-  const timestamp = now();
-  lobby.stage.word = null;
-  lobby.stage.startedAt = lobby.stage.startedAt || timestamp;
-  lobby.stage.startedBy = playerId;
-  lobby.stage.attempts = (Number.isInteger(lobby.stage.attempts) ? lobby.stage.attempts : 0) + 1;
-  lobby.stage.category =
-    String(category ?? '')
-      .replace(/[<>]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 40) || null;
-  lobby.game = {
-    kind: game,
-    state,
-    status: 'playing',
-    version: 1,
-    startedAt: timestamp,
-    startedBy: playerId,
-    lastMove: null,
-    moves: 0,
-    deadline: Date.now() + PARTY_FIRST_TURN_MS,
-  };
-  touchLobby(lobby);
-  return { lobby };
-}
-
-function awardLobbyGame(lobby, playerId, turnPlayer, { tries, foundWord }) {
-  const alreadyCleared = lobby.collected.some((entry) => entry.booth === lobby.stage.booth);
-  let earnedWord = null;
-
-  if (!alreadyCleared) {
-    earnedWord = lobby.passPhrase[lobby.collected.length] || null;
-
-    if (!earnedWord) {
-      return { error: 409, message: 'This party has no Pass Words left to earn.' };
-    }
-
-    const timestamp = now();
-    const reportedTries = Number.isInteger(tries)
-      ? Math.min(Math.max(tries, 1), 9999)
-      : 1;
-    const found =
-      String(foundWord ?? '')
-        .trim()
-        .toUpperCase()
-        .replace(/[^A-Z0-9 _-]/g, '')
-        .slice(0, 32) || null;
-
-    lobby.collected.push({
-      booth: lobby.stage.booth,
-      title: lobby.stage.title,
-      code: earnedWord,
-      completedBy: playerId,
-      completedByName: turnPlayer.name,
-      completedAt: timestamp,
-      tries: reportedTries,
-      foundWord: found,
-    });
-  }
-
-  const wasCurrentTurn = lobby.members.findIndex(
-    (member) => member.playerId === turnPlayer.playerId,
-  );
-  lobby.stage = null;
-  lobby.game = null;
-
-  if (lobby.collected.length >= PASS_WORD_COUNT) {
-    lobby.status = 'complete';
-    lobby.completedAt = now();
-  } else {
-    lobby.turnIndex =
-      ((wasCurrentTurn >= 0 ? wasCurrentTurn : lobby.turnIndex) + 1) % lobby.members.length;
-  }
-
-  touchLobby(lobby);
-  return { earnedWord, lobby };
-}
-
-function finishLobbyStage({ code, playerId, won, tries, foundWord }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.status !== 'active') {
-    return { error: 410, message: 'That party is not accepting plays.' };
-  }
-
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  if (!turnPlayer || turnPlayer.playerId !== playerId) {
-    return { error: 403, message: 'It is not your turn in this party.' };
-  }
-
-  if (!lobby.stage) {
-    return { error: 409, message: 'No booth is selected for this party.' };
-  }
-
-  if (!lobby.stage.startedAt) {
-    return { error: 409, message: 'Start the booth before reporting a result.' };
-  }
-
-  if (!won) {
-    return { lobby, earnedWord: null };
-  }
-
-  return {
-    error: 409,
-    message: 'The shared game decides the result. Play it through to earn the word.',
-  };
+function finishLobbyStage(args) {
+  return lobbyEngine.finishLobbyStage(store, args);
 }
 
 // Applies a missed 15-second turn in place. Returns true when the lobby changed.
 function expirePartyTurn(lobby) {
-  if (!partyGames || !partyGames.isPartyTurnExpired(lobby)) {
-    return false;
-  }
-
-  const kind = normalizeGame(lobby.game.kind || lobby.stage?.game);
-  const result = partyGames.applyPartyTimeout(kind, lobby.game.state);
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  lobby.game.state = result.state;
-  lobby.game.status = result.status === 'won' ? 'won' : 'playing';
-  lobby.game.version =
-    (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
-  lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
-  lobby.game.lastMove = { playerId: null, name: 'Time', at: now() };
-  lobby.game.deadline = Date.now() + PARTY_TURN_MS;
-
-  if (lobby.members.length) {
-    const index = lobby.members.findIndex(
-      (member) => member.playerId === turnPlayer?.playerId,
-    );
-    lobby.turnIndex = ((index >= 0 ? index : lobby.turnIndex) + 1) % lobby.members.length;
-  }
-
-  touchLobby(lobby);
-  return true;
+  return lobbyEngine ? lobbyEngine.expirePartyTurn(lobby) : false;
 }
 
-function moveLobbyGame({ code, playerId, version, state, move, status, tries, foundWord }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.status !== 'active') {
-    return { error: 410, message: 'That party is not accepting plays.' };
-  }
-
-  if (expirePartyTurn(lobby)) {
-    return { lobby, status: 'playing', earnedWord: null };
-  }
-
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  if (!turnPlayer || turnPlayer.playerId !== playerId) {
-    return { error: 403, message: 'It is not your turn in this party.' };
-  }
-
-  if (!lobby.stage || !lobby.game) {
-    return { error: 409, message: 'No shared party game is running.' };
-  }
-
-  if (Number(version) !== Number(lobby.game.version)) {
-    return { error: 409, message: 'The party game moved on. Refreshing your board.' };
-  }
-
-  const kind = normalizeGame(lobby.game.kind || lobby.stage.game);
-  const adjudication = isRecord(move)
-    ? partyGames.applyPartyMove(kind, lobby.game.state, move, {
-        deadline: lobby.game.deadline,
-      })
-    : isRecord(state)
-      ? partyGames.validatePartyState(kind, lobby.game.state, state)
-      : { error: 'The shared game move is missing.' };
-
-  if (adjudication.error) {
-    return { error: 409, message: adjudication.error };
-  }
-
-  if (adjudication.holdTurn) {
-    lobby.game.state = adjudication.state;
-    lobby.game.status = 'playing';
-    lobby.game.version =
-      (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
-    lobby.game.lastMove = {
-      playerId,
-      name: turnPlayer.name,
-      at: now(),
-    };
-    lobby.game.deadline = Date.now() + PARTY_TURN_MS;
-    touchLobby(lobby);
-    return { lobby, status: 'playing', earnedWord: null };
-  }
-
-  const nextState = adjudication.state;
-  const nextStatus = adjudication.status === 'won' ? 'won' : 'playing';
-
-  lobby.game.state = nextState;
-  lobby.game.status = nextStatus;
-  lobby.game.version =
-    (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
-  lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
-  lobby.game.lastMove = {
-    playerId,
-    name: turnPlayer.name,
-    at: now(),
-  };
-  lobby.game.deadline =
-    nextStatus === 'playing' ? Date.now() + PARTY_TURN_MS : null;
-
-  if (nextStatus === 'won') {
-    return awardLobbyGame(lobby, playerId, turnPlayer, {
-      tries: partyGames.partyTries(lobby.game),
-      foundWord: adjudication.foundWord ?? null,
-    });
-  }
-
-  const currentIndex = lobby.members.findIndex(
-    (member) => member.playerId === turnPlayer.playerId,
-  );
-
-  lobby.turnIndex =
-    ((currentIndex >= 0 ? currentIndex : lobby.turnIndex) + 1) % lobby.members.length;
-  touchLobby(lobby);
-  return { lobby, status: nextStatus, earnedWord: null };
+function moveLobbyGame(args) {
+  return lobbyEngine.moveLobbyGame(store, args);
 }
 
-function passLobbyTurn({ code, playerId }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.status !== 'active') {
-    return { error: 410, message: 'That party is not accepting plays.' };
-  }
-
-  const turnPlayer = lobbyTurnPlayer(lobby);
-
-  if (lobby.leaderId !== playerId && turnPlayer?.playerId !== playerId) {
-    return {
-      error: 403,
-      message: 'Only the party leader or the current turn player can pass the turn.',
-    };
-  }
-
-  if (!lobby.stage) {
-    return { error: 409, message: 'There is no booth in play to pass.' };
-  }
-
-  const hadGame = Boolean(lobby.game);
-  lobby.game = null;
-
-  if (hadGame) {
-    lobby.stage.startedAt = null;
-    lobby.stage.startedBy = null;
-    lobby.stage.word = null;
-    lobby.stage.category = null;
-  } else {
-    lobby.stage = null;
-  }
-
-  if (lobby.members.length) {
-    lobby.turnIndex = (lobby.turnIndex + 1) % lobby.members.length;
-  }
-
-  touchLobby(lobby);
-  return { lobby };
+function passLobbyTurn(args) {
+  return lobbyEngine.passLobbyTurn(store, args);
 }
 
-function leaveLobby({ code, playerId }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  const memberIndex = lobby.members.findIndex((member) => member.playerId === playerId);
-
-  if (memberIndex < 0) {
-    return { error: 403, message: 'You are not a member of that party.' };
-  }
-
-  const currentTurn = lobbyTurnPlayer(lobby);
-  const wasTurnPlayer = currentTurn?.playerId === playerId;
-  lobby.members.splice(memberIndex, 1);
-  lobby.game = null;
-
-  if (!lobby.members.length) {
-    lobby.status = 'closed';
-    lobby.closedAt = now();
-    lobby.stage = null;
-    touchLobby(lobby);
-    return { lobby, closed: true };
-  }
-
-  if (lobby.leaderId === playerId) {
-    lobby.leaderId = lobby.members[0].playerId;
-  }
-
-  if (wasTurnPlayer) {
-    lobby.stage = null;
-    lobby.turnIndex = memberIndex % lobby.members.length;
-  } else if (currentTurn) {
-    const nextIndex = lobby.members.findIndex(
-      (member) => member.playerId === currentTurn.playerId,
-    );
-    lobby.turnIndex = nextIndex >= 0 ? nextIndex : lobby.turnIndex % lobby.members.length;
-  }
-
-  touchLobby(lobby);
-  return { lobby };
+function leaveLobby(args) {
+  return lobbyEngine.leaveLobby(store, args);
 }
 
-function closeLobby({ code, playerId }) {
-  const lobby = findLobbyByCode(code);
-
-  if (!lobby) {
-    return { error: 404, message: 'That party could not be found.' };
-  }
-
-  if (lobby.leaderId !== playerId) {
-    return { error: 403, message: 'Only the party leader can close the party.' };
-  }
-
-  lobby.status = 'closed';
-  lobby.closedAt = now();
-  lobby.stage = null;
-  lobby.game = null;
-  touchLobby(lobby);
-  return { lobby, closed: true };
+function closeLobby(args) {
+  return lobbyEngine.closeLobby(store, args);
 }
 
 function currentLobbyForPlayer(playerId) {
-  pruneLobbies();
-  return findLobbyForPlayer(playerId);
+  return lobbyEngine.currentLobbyForPlayer(store, playerId);
 }
 
 function attemptDuration(attempt) {
@@ -3944,6 +3298,7 @@ async function initDataWithRetry() {
 
 async function main() {
   partyGames = await import('./lib/party-games.mjs');
+  lobbyEngine = await import('./worker/engine.js');
   await initDataWithRetry();
 
   if (!ENV_FILE_LOADED && IS_PRODUCTION) {
@@ -3957,6 +3312,22 @@ async function main() {
     pruneExpiredRecords(lobbyJoinFailures);
   }, 10 * 60 * 1000);
   maintenance.unref();
+
+  // Apply missed party turns even when every client is closed.
+  const partySweep = setInterval(() => {
+    let changed = false;
+
+    for (const lobby of Object.values(store.lobbies)) {
+      if (expirePartyTurn(lobby)) {
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      persist();
+    }
+  }, 5000);
+  partySweep.unref();
 
   const server = http.createServer((request, response) => {
     handleRequest(request, response).catch((error) => {

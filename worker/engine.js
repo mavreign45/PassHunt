@@ -24,6 +24,8 @@ const LOBBY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const LOBBY_MAX_MEMBERS = 3;
 const LOBBY_TTL_MS = 24 * 60 * 60 * 1000;
 const LOBBY_CLOSED_TTL_MS = 30 * 60 * 1000;
+// Finished attempts older than this are dropped from the event state.
+const ATTEMPT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const LOBBY_CODE_WORDS = new Set(['wordle', 'zip']);
 
 function now() {
@@ -45,6 +47,29 @@ export function createStore() {
     lobbies: {},
     nextLobby: 1,
   };
+}
+
+export function pruneAttempts(store, nowMs = Date.now()) {
+  if (!Array.isArray(store.attempts)) {
+    store.attempts = [];
+    return 0;
+  }
+
+  const before = store.attempts.length;
+  store.attempts = store.attempts.filter((attempt) => {
+    if (!attempt || typeof attempt !== 'object') {
+      return false;
+    }
+
+    if (attempt.status === 'playing') {
+      return true;
+    }
+
+    const ended = Date.parse(attempt.endedAt || attempt.startedAt || '') || 0;
+    return ended === 0 || nowMs - ended < ATTEMPT_TTL_MS;
+  });
+
+  return before - store.attempts.length;
 }
 
 export function normalizeStore(value) {
