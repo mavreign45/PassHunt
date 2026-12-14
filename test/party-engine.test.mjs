@@ -86,6 +86,49 @@ test('zip: a full path is a win decided by the server', () => {
   assert.equal(result.foundWord, state.word);
 });
 
+test('zip: rerouting back to the previous checkpoint ends the turn', () => {
+  const state = createPartyState('zip', { booth: 'W1', letters: 5 });
+  const puzzle = createZipPuzzle(state.word, state.booth);
+  const firstTurnPath = puzzle.solutionPath.slice(
+    0,
+    puzzle.checkpointIndexes[1] + 1,
+  );
+  const first = validatePartyState('zip', state, { path: firstTurnPath });
+
+  assert.equal(first.error, undefined);
+
+  // The next player rewinds past the checkpoint that ended the previous turn
+  // and reaches it again with a corrected route.
+  const correction = validatePartyState('zip', first.state, {
+    path: firstTurnPath,
+  });
+
+  assert.equal(correction.error, undefined);
+  assert.equal(correction.status, 'playing');
+  assert.deepEqual(correction.state.path, firstTurnPath);
+});
+
+test('zip: an earlier checkpoint in the path cannot end the turn again', () => {
+  const state = createPartyState('zip', { booth: 'W1', letters: 5 });
+  const puzzle = createZipPuzzle(state.word, state.booth);
+  const firstTurnPath = puzzle.solutionPath.slice(
+    0,
+    puzzle.checkpointIndexes[1] + 1,
+  );
+  const first = validatePartyState('zip', state, { path: firstTurnPath });
+  const secondTurnPath = puzzle.solutionPath.slice(
+    0,
+    puzzle.checkpointIndexes[2] + 1,
+  );
+  const second = validatePartyState('zip', first.state, { path: secondTurnPath });
+
+  assert.equal(second.error, undefined);
+
+  const stale = validatePartyState('zip', second.state, { path: firstTurnPath });
+
+  assert.ok(stale.error);
+});
+
 test('crossword: a filled but wrong grid is never a win', () => {
   const state = createPartyState('crossword', {});
   const entries = state.puzzle.grid.map((row) =>

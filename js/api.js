@@ -81,6 +81,13 @@ export async function resolveBoothCode(code) {
   }
 }
 
+export async function updateProfileName(name) {
+  return authRequest('/api/profile/name', {
+    method: 'POST',
+    body: { name },
+  });
+}
+
 export async function updateProfilePhoto(picture) {
   return authRequest('/api/profile/photo', {
     method: 'POST',

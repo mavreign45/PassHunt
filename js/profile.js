@@ -89,6 +89,15 @@ export function updatePlayerPicture(player, picture) {
   return next;
 }
 
+export function updatePlayerName(player, name) {
+  const next = {
+    ...player,
+    name: sanitizeName(name) || player.name,
+  };
+  savePlayer(next);
+  return next;
+}
+
 export function updatePlayerCheckin(
   player,
   {
@@ -132,12 +141,14 @@ export function ensurePassPhrase(player) {
   return next;
 }
 
+export const MAX_NAME_LENGTH = 60;
+
 export function sanitizeName(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 24);
+    .slice(0, MAX_NAME_LENGTH);
 }
 
 function normalizePicture(value) {

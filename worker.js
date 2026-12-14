@@ -39,6 +39,7 @@ import {
   hostCookie,
   isProfilePicture,
   json,
+  MAX_NAME_LENGTH,
   normalizeEmail,
   passwordMatches,
   readJson,
@@ -666,7 +667,10 @@ async function handleAuthRegister(request, env) {
   }
 
   if (name.length < 2) {
-    return json({ error: 'Use a display name between 2 and 24 characters.' }, 400);
+    return json(
+      { error: `Use a display name between 2 and ${MAX_NAME_LENGTH} characters.` },
+      400,
+    );
   }
 
   if (
@@ -800,6 +804,48 @@ async function handleProfileCheckin(request, env, user) {
   }
 
   return json(result);
+}
+
+async function handleProfileName(request, env, user) {
+  const body = await readJson(request);
+  const name = sanitizeName(body.name);
+
+  if (name.length < 2) {
+    return json(
+      { error: `Use a display name between 2 and ${MAX_NAME_LENGTH} characters.` },
+      400,
+    );
+  }
+
+  const updated = await updateProfile(env, user.id, { name });
+
+  if (!updated) {
+    return json({ error: 'Your profile name could not be updated.' }, 500);
+  }
+
+  playerAuthCache.clear();
+
+  await mutateState(env, (store) => {
+    const player = store.players[user.playerId];
+    if (player) {
+      player.name = name;
+    }
+
+    for (const lobby of Object.values(store.lobbies || {})) {
+      for (const member of lobby.members || []) {
+        if (member.playerId === user.playerId) {
+          member.name = name;
+        }
+      }
+    }
+
+    return { ok: true };
+  });
+
+  return json({
+    ok: true,
+    user: publicUser(profileToUser(updated)),
+  });
 }
 
 async function handleProfilePhoto(request, env, user) {
@@ -1682,6 +1728,10 @@ async function handleApi(request, env, url) {
 
   if (request.method === 'GET' && playerPictureMatch) {
     return handlePlayerPicture(env, player.user.playerId, playerPictureMatch[1]);
+  }
+
+  if (request.method === 'POST' && url.pathname === '/api/profile/name') {
+    return handleProfileName(request, env, player.user);
   }
 
   if (request.method === 'POST' && url.pathname === '/api/profile/photo') {

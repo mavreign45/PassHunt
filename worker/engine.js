@@ -7,6 +7,7 @@ import {
   isPartyTurnExpired,
   partyFirstTurnMs,
   partyPublicState,
+  partyRevealMs,
   partyTries,
   partyTurnMs,
   validatePartyState,
@@ -879,7 +880,14 @@ export function publicLobby(lobby, viewerId) {
       startedBy: game.startedBy || null,
       lastMove: game.lastMove || null,
       remainingMs: Number.isFinite(game.deadline)
-        ? Math.max(0, game.deadline - Date.now())
+        ? Math.max(
+            0,
+            game.deadline -
+              Date.now() -
+              (Number.isFinite(game.revealUntil)
+                ? Math.max(0, game.revealUntil - Date.now())
+                : 0),
+          )
         : null,
     };
   };
@@ -1213,6 +1221,7 @@ export function startLobbyStage(store, { code, playerId, word, category, gameSta
     lastMove: null,
     moves: 0,
     deadline: Date.now() + partyFirstTurnMs(game),
+    revealUntil: null,
   };
   touchLobby(lobby);
   return { lobby };
@@ -1328,7 +1337,13 @@ export function expirePartyTurn(lobby) {
     (Number.isInteger(lobby.game.version) ? lobby.game.version : 0) + 1;
   lobby.game.moves = (Number.isInteger(lobby.game.moves) ? lobby.game.moves : 0) + 1;
   lobby.game.lastMove = { playerId: null, name: 'Time', at: now() };
-  lobby.game.deadline = Date.now() + partyTurnMs(kind);
+  const nextPlaying = lobby.game.status === 'playing';
+  const revealMs = nextPlaying ? partyRevealMs(kind, result.state) : 0;
+  const deadlineClock = Date.now();
+  lobby.game.deadline = nextPlaying
+    ? deadlineClock + revealMs + partyTurnMs(kind)
+    : null;
+  lobby.game.revealUntil = revealMs ? deadlineClock + revealMs : null;
 
   if (lobby.members.length) {
     const index = lobby.members.findIndex(
@@ -1413,8 +1428,13 @@ export function moveLobbyGame(
     name: turnPlayer.name,
     at: now(),
   };
+  const revealMs = nextStatus === 'playing' ? partyRevealMs(kind, nextState) : 0;
+  const deadlineClock = Date.now();
   lobby.game.deadline =
-    nextStatus === 'playing' ? Date.now() + partyTurnMs(kind) : null;
+    nextStatus === 'playing'
+      ? deadlineClock + revealMs + partyTurnMs(kind)
+      : null;
+  lobby.game.revealUntil = revealMs ? deadlineClock + revealMs : null;
 
   if (nextStatus === 'won') {
     return awardLobbyGame(lobby, playerId, turnPlayer, {

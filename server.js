@@ -9,7 +9,12 @@ const net = require('node:net');
 const os = require('node:os');
 const { createDatabase } = require('./lib/database');
 const { loadEnvFile } = require('./lib/env');
-const { isValidEmail, normalizeEmail, sanitizeName } = require('./lib/validation');
+const {
+  isValidEmail,
+  normalizeEmail,
+  sanitizeName,
+  validateName,
+} = require('./lib/validation');
 
 const ROOT = __dirname;
 const ENV_FILE_LOADED = loadEnvFile(path.join(ROOT, '.env'));
@@ -2492,6 +2497,41 @@ async function handlePlayerPicture(request, response, playerId) {
   sendDataPhoto(response, picture);
 }
 
+async function handleProfileName(request, response) {
+  const user = await requirePlayer(request, response);
+
+  if (!user) {
+    return;
+  }
+
+  const body = await readBody(request);
+  const result = validateName(body.name);
+
+  if (!result.ok) {
+    sendJson(response, 400, { error: result.error });
+    return;
+  }
+
+  const updated = await database.updateProfileName(user.id, result.name);
+  playerAuthCache.clear();
+  const updatedUser = profileToUser(updated);
+  upsertPlayer(updatedUser.playerId, updatedUser.name);
+
+  for (const lobby of Object.values(store.lobbies || {})) {
+    for (const member of lobby.members || []) {
+      if (member.playerId === updatedUser.playerId) {
+        member.name = updatedUser.name;
+      }
+    }
+  }
+
+  persist();
+  sendJson(response, 200, {
+    ok: true,
+    user: publicUser(updatedUser),
+  });
+}
+
 async function handleProfilePhoto(request, response) {
   const user = await requirePlayer(request, response);
 
@@ -2596,6 +2636,11 @@ async function handleApi(request, response, pathname) {
 
   if (request.method === 'GET' && playerPictureMatch) {
     await handlePlayerPicture(request, response, playerPictureMatch[1]);
+    return;
+  }
+
+  if (request.method === 'POST' && pathname === '/api/profile/name') {
+    await handleProfileName(request, response);
     return;
   }
 

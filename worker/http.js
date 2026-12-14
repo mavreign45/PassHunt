@@ -134,12 +134,14 @@ export function normalizeEmail(value) {
   return String(value ?? '').trim().toLowerCase();
 }
 
+export const MAX_NAME_LENGTH = 60;
+
 export function sanitizeName(value) {
   return String(value ?? '')
     .replace(/[\u0000-\u001f\u007f<>]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-    .slice(0, 24);
+    .slice(0, MAX_NAME_LENGTH);
 }
 
 export function safeGooglePicture(value) {

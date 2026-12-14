@@ -1,6 +1,7 @@
 import {
   certificateFileName,
   drawCertificate,
+  formatCertificateName,
 } from './certificate.js';
 
 const title = document.getElementById('certificate-page-title');
@@ -64,7 +65,9 @@ async function render() {
 
   const date = new Date(data.date);
 
-  title.textContent = `${data.name} · ${data.mode === 'party' ? 'Party' : 'Solo'} certificate`;
+  title.textContent = `${formatCertificateName(data.name)} · ${
+    data.mode === 'party' ? 'Party' : 'Solo'
+  } certificate`;
   status.textContent =
     data.mode === 'party' && data.partyName
       ? `${data.partyName} · ${data.partyCode || 'party pass'}`

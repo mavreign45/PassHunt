@@ -420,7 +420,7 @@
           <div class="scan__head">
             <p class="eyebrow">#1 SCAN</p>
             <h1>Point at the booth QR</h1>
-            <p>Line the code up inside the frame. It opens the games automatically.</p>
+            <p>Line the code up inside the frame. Sign in, then it selects the booth for your party.</p>
           </div>
 
           <div class="scanner" id="scanner" data-scanner-state="idle">
@@ -521,6 +521,8 @@
               30 seconds before it passes on (15 in Clownfish Run). The party locks when
               the first booth is chosen.
             </p>
+
+            <p class="lobby-pending" id="lobby-pending" role="status" hidden></p>
 
             <form class="lobby-form" id="lobby-create-form" novalidate>
               <label class="word-form__label" for="lobby-name-input">Party name</label>
@@ -1362,8 +1364,8 @@
             </p>
           </div>
           <p class="help__note">
-            Every run builds a fresh interlocking grid of four or five answers from a bank of
-            trivia and riddles. Tap a clue or square, then use the letter keyboard. Enter
+            Every run builds a fresh interlocking grid of four easy answers from a bank of
+            simple everyday words. Tap a clue or square, then use the letter keyboard. Enter
             switches between across and down when a square belongs to both. A correct word
             locks in green straight away, so you always know which answers are safe. If an
             earlier attempt left a complete word wrong, type over its letters and press Enter
@@ -1628,9 +1630,10 @@
       </button>
       <form class="word-form" id="code-form" novalidate>
         <p class="eyebrow">MANUAL MODE</p>
-        <h2 class="modal__title" id="code-title">Enter  code</h2>
+        <h2 class="modal__title" id="code-title">Enter code</h2>
         <p class="word-form__copy">
-          Type the code printed under the booth QR, or the booth ID.
+          Type the code printed under the booth QR, or the booth ID. It selects the booth for
+          your party, so sign in and join a party first.
         </p>
         <label class="word-form__label" for="booth-code-input">Booth code</label>
         <input
@@ -1743,7 +1746,7 @@
               id="auth-name"
               type="text"
               autocomplete="name"
-              maxlength="24"
+              maxlength="60"
               placeholder="Your name"
             />
           </label>
@@ -1809,9 +1812,22 @@
         <span class="profile-source" id="profile-source">GUEST PROFILE</span>
 
         <div class="profile-fields">
-          <div class="profile-field">
-            <span>NAME</span>
-            <strong id="profile-name">Guest</strong>
+          <div class="profile-field profile-field--name">
+            <label for="profile-name-input">NAME</label>
+            <form class="profile-name-form" id="profile-name-form" novalidate>
+              <input
+                id="profile-name-input"
+                type="text"
+                maxlength="60"
+                autocomplete="name"
+                placeholder="Your name"
+                aria-describedby="profile-name-status"
+              />
+              <button class="button button--secondary" id="profile-name-save" type="submit">
+                Save
+              </button>
+            </form>
+            <p class="profile-name-status" id="profile-name-status" role="status"></p>
           </div>
           <div class="profile-field">
             <span>EMAIL</span>

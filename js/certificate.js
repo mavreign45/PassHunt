@@ -16,7 +16,6 @@ const GOLD = '#b08d3c';
 const GOLD_DARK = '#85661f';
 const GOLD_LIGHT = '#ead595';
 const BURGUNDY = '#7a2131';
-const SIGNATURE_INK = '#1c2b5a';
 
 const BODY = '"Palatino Linotype", Palatino, "Book Antiqua", Georgia, "Times New Roman", serif';
 const MONO = 'ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace';
@@ -82,6 +81,15 @@ export function downloadCertificate(canvas, filename = 'Pass-Hunt-Certificate.pn
       resolve();
     }, 'image/png');
   });
+}
+
+// Capitalises the first letter of each name part while keeping intentional
+// mixed case intact (McDonald, AL-HAKIM, O'Neill).
+export function formatCertificateName(value) {
+  return String(value ?? '').replace(
+    /(^|[\s'’\-])(\p{L})/gu,
+    (_, prefix, letter) => `${prefix}${letter.toUpperCase()}`,
+  );
 }
 
 export function certificateFileName(serial, mode = 'solo') {
@@ -449,21 +457,33 @@ function drawBody(context, data) {
   context.font = F.body('italic', 30);
   context.fillText('This certifies that', CX, 446);
 
-  const name = String(data.name || 'Hunter').trim() || 'Hunter';
-  let size = F.hasScript ? 124 : 92;
-  context.font = F.name(size);
+  const name = formatCertificateName(data.name || 'Hunter').trim() || 'Hunter';
+  const nameLayout = fitName(context, name, {
+    maxWidth: 1120,
+    maxLines: 2,
+    maxSize: F.hasScript ? 124 : 92,
+    maxTwoLineSize: F.hasScript ? 88 : 78,
+    minSize: 44,
+  });
+  const nameLineHeight = Math.round(
+    nameLayout.size * (F.hasScript ? 1.08 : 1.16),
+  );
+  const nameStartY = nameLayout.lines.length > 1 ? 535 : 560;
 
-  while (context.measureText(name).width > 1100 && size > 40) {
-    size -= 2;
-    context.font = F.name(size);
-  }
+  nameLayout.lines.forEach((line, index) => {
+    const y = nameStartY + index * nameLineHeight;
+    context.fillStyle = 'rgba(255,255,255,0.55)';
+    context.fillText(line, CX + 1, y + 1);
+    context.fillStyle = NAVY;
+    context.fillText(line, CX, y);
+  });
 
-  context.fillStyle = 'rgba(255,255,255,0.55)';
-  context.fillText(name, CX + 1, 561);
-  context.fillStyle = NAVY;
-  context.fillText(name, CX, 560);
+  const nameBottom =
+    nameStartY + (nameLayout.lines.length - 1) * nameLineHeight;
+  const ruleY = Math.max(596, nameBottom + 42);
+  const shift = ruleY - 596;
 
-  drawOrnamentRule(context, CX, 596, 380);
+  drawOrnamentRule(context, CX, ruleY, 380);
 
   const isParty =
     data.mode === 'party' || Boolean(String(data.partyName || '').trim());
@@ -480,12 +500,12 @@ function drawBody(context, data) {
     context.font = F.body('italic', summarySize);
   }
 
-  context.fillText(summary, CX, 652);
+  context.fillText(summary, CX, 652 + shift);
 
-  drawSentence(context, data.words);
+  drawSentence(context, data.words, shift);
 }
 
-function drawSentence(context, words) {
+function drawSentence(context, words, shift = 0) {
   const sentence = sentenceFromWords(words);
   const maxWidth = 1120;
   const lineHeight = 62;
@@ -494,13 +514,101 @@ function drawSentence(context, words) {
   context.font = F.body('italic', 52);
 
   const lines = wrapText(context, sentence, maxWidth);
-  const startY = lines.length > 1 ? 722 : 746;
+  const startY = (lines.length > 1 ? 722 : 746) + shift;
 
   lines.forEach((line, index) => {
     context.fillText(line, CX, startY + index * lineHeight);
   });
 
   drawOrnamentRule(context, CX, startY + (lines.length - 1) * lineHeight + 46, 130);
+}
+
+// Picks the largest script size that keeps the full name on one or two lines.
+function fitName(
+  context,
+  name,
+  { maxWidth, maxLines, maxSize, maxTwoLineSize, minSize },
+) {
+  let size = maxSize;
+
+  while (size > minSize) {
+    context.font = F.name(size);
+    const lines = splitNameLines(context, name, maxWidth, maxLines);
+
+    if (lines && (lines.length === 1 || size <= maxTwoLineSize)) {
+      return { size, lines };
+    }
+
+    size -= 2;
+  }
+
+  context.font = F.name(minSize);
+  return {
+    size: minSize,
+    lines: splitNameLines(context, name, maxWidth, maxLines) || [name],
+  };
+}
+
+function splitNameLines(context, text, maxWidth, maxLines) {
+  const words = String(text).split(' ').filter(Boolean);
+
+  if (!words.length) {
+    return [''];
+  }
+
+  const lines = [];
+  let line = words[0];
+
+  for (const word of words.slice(1)) {
+    const candidate = `${line} ${word}`;
+
+    if (context.measureText(candidate).width <= maxWidth) {
+      line = candidate;
+      continue;
+    }
+
+    lines.push(line);
+    line = word;
+
+    if (lines.length >= maxLines) {
+      return null;
+    }
+  }
+
+  lines.push(line);
+
+  if (lines.length > maxLines) {
+    return null;
+  }
+
+  if (lines.some((entry) => context.measureText(entry).width > maxWidth)) {
+    return null;
+  }
+
+  // Even out a two-line break so the certificate does not look lopsided.
+  if (lines.length === 2) {
+    const [first, second] = lines.map((entry) => entry.split(' '));
+
+    while (
+      first.length > 1 &&
+      context.measureText(first.join(' ')).width >
+        context.measureText(second.join(' ')).width
+    ) {
+      const moved = first.pop();
+      const candidate = [moved, ...second].join(' ');
+
+      if (context.measureText(candidate).width > maxWidth) {
+        first.push(moved);
+        break;
+      }
+
+      second.unshift(moved);
+    }
+
+    return [first.join(' '), second.join(' ')];
+  }
+
+  return lines;
 }
 
 function drawMode(context, data) {
@@ -541,98 +649,11 @@ function drawFooter(context, data) {
   context.font = F.display(600, 13);
   drawTracked(context, 'DATE ISSUED', 340, ruleY + 28, 4, 'center');
 
-  // Signature.
-  drawSignature(context, 650, ruleY - 6, 0.9);
-  drawRule(context, 630, 970, ruleY, 1, 1, 1.2, NAVY);
-  context.fillStyle = MUTED;
-  context.font = F.display(600, 13);
-  drawTracked(context, 'PASS HUNT CONTROL', CX, ruleY + 28, 4, 'center');
-
   drawSeal(context, 1262, 874);
 
   context.fillStyle = GOLD_DARK;
   context.font = F.display(600, 12);
   drawTracked(context, 'FIVE PASS WORDS  ·  ONE TRUE PASS', CX, 1004, 5, 'center');
-}
-
-// A hand-drawn looking signature: a spline through hand-placed points, drawn
-// with pen pressure (heavier on downstrokes, lighter on upstrokes and exits).
-const SIGNATURE_STROKE = [
-  [0, 12], [8, -14], [20, -48], [32, -70], [48, -76], [60, -62], [52, -38], [32, -26], [16, -30],
-  [20, -10], [36, 4], [54, -14], [64, -32], [70, -12], [78, 4], [90, -20], [98, -34], [104, -14],
-  [112, 3], [126, -26], [140, -62], [154, -74], [162, -56], [150, -30], [140, -12], [150, 2],
-  [168, -12], [180, -28], [186, -8], [196, 2], [210, -22], [222, -28], [232, -10], [252, -16],
-  [286, -24], [326, -38],
-];
-
-const SIGNATURE_FLOURISH = [[318, -30], [270, -2], [190, 12], [96, 18], [24, 14]];
-
-function drawSignature(context, x, baseline, scale) {
-  context.save();
-  context.translate(x, baseline);
-  context.scale(scale, scale);
-  context.strokeStyle = SIGNATURE_INK;
-  context.lineCap = 'round';
-  context.lineJoin = 'round';
-  context.globalAlpha = 0.94;
-
-  penStroke(context, splinePoints(SIGNATURE_STROKE, 16), 1.0, 3.0);
-  penStroke(context, splinePoints(SIGNATURE_FLOURISH, 16), 0.7, 1.6, true);
-
-  context.restore();
-}
-
-function penStroke(context, points, thin, thick, taper = false) {
-  let width = thin + 0.3;
-
-  for (let i = 1; i < points.length; i += 1) {
-    const [x0, y0] = points[i - 1];
-    const [x1, y1] = points[i];
-    const dy = y1 - y0;
-    const speed = Math.hypot(x1 - x0, dy) || 1;
-    let target = thin + (thick - thin) * Math.max(0, dy / speed) ** 1.3;
-
-    if (taper) {
-      target *= 0.35 + 0.65 * Math.sin((i / points.length) * Math.PI);
-    } else if (i > points.length - 40) {
-      target *= 0.4 + 0.6 * ((points.length - i) / 40);
-    }
-
-    width += (target - width) * 0.2;
-    context.lineWidth = Math.max(0.5, width);
-    context.beginPath();
-    context.moveTo(x0, y0);
-    context.lineTo(x1, y1);
-    context.stroke();
-  }
-}
-
-// Catmull-Rom spline through the given points.
-function splinePoints(points, steps) {
-  const out = [];
-
-  for (let i = 0; i < points.length - 1; i += 1) {
-    const p0 = points[Math.max(0, i - 1)];
-    const p1 = points[i];
-    const p2 = points[i + 1];
-    const p3 = points[Math.min(points.length - 1, i + 2)];
-
-    for (let s = 0; s < steps; s += 1) {
-      const t = s / steps;
-      const t2 = t * t;
-      const t3 = t2 * t;
-      const at = (k) =>
-        0.5 *
-        (2 * p1[k] +
-          (-p0[k] + p2[k]) * t +
-          (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 +
-          (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3);
-      out.push([at(0), at(1)]);
-    }
-  }
-
-  out.push(points[points.length - 1]);
-  return out;
 }
 
 /* ------------------------------------------------------------------ */

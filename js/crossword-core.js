@@ -3,7 +3,7 @@ import { CROSSWORD_CLUES } from './crossword-questions.js';
 // The layout is built on a padded canvas, then cropped to its white cells.
 const CANVAS_SIZE = 8;
 const MIN_WORDS = 4;
-const TARGET_WORDS = 5;
+const TARGET_WORDS = 4;
 const MAX_LAYOUT_ATTEMPTS = 90;
 const MIN_WORD_LENGTH = 3;
 const MAX_WORD_LENGTH = 6;
@@ -13,11 +13,11 @@ const DIRECTIONS = Object.freeze({
 });
 
 const FALLBACK_WORDS = Object.freeze([
-  { answer: 'MARS', category: 'SCIENCE', clue: 'Which planet is known as the Red Planet?' },
-  { answer: 'PEN', category: 'GENERAL', clue: 'What do you write with?' },
-  { answer: 'MAP', category: 'RIDDLE', clue: 'What has cities but no houses, and rivers but no water?' },
-  { answer: 'ROPE', category: 'GENERAL', clue: 'What strong cord is used for tying or climbing?' },
-  { answer: 'NET', category: 'GENERAL', clue: 'What mesh is used to catch fish?' },
+  { answer: 'MARS', category: 'SPACE', clue: 'The red planet.' },
+  { answer: 'PEN', category: 'HOME', clue: 'You write with it.' },
+  { answer: 'MAP', category: 'PLACES', clue: 'It shows where places are.' },
+  { answer: 'ROPE', category: 'OUTDOORS', clue: 'A long, strong string for tying.' },
+  { answer: 'NET', category: 'OUTDOORS', clue: 'It is used to catch fish.' },
 ]);
 
 const FALLBACK_PLACEMENTS = Object.freeze([

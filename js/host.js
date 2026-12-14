@@ -2,6 +2,7 @@ import {
   certificateFileName,
   downloadCertificate,
   drawCertificate,
+  formatCertificateName,
 } from './certificate.js';
 import {
   createManualCode,
@@ -1066,7 +1067,7 @@ async function openPartyCertificate(party, member, { showQr = false } = {}) {
   );
   await showHostCertificate({
     mode: 'party',
-    name: profile?.fullName || member.name,
+    name: profile?.name || member.name,
     words: party.words,
     date: party.completedAt,
     serial,
@@ -1088,7 +1089,9 @@ async function showHostCertificate(data) {
     : date;
   el.certificateKicker.textContent = 'PARTY CERTIFICATE';
   el.certificateTitle.textContent = 'Party pass certificate';
-  el.certificateCopy.textContent = `Party certificate for ${data.name} · ${formatDate(
+  el.certificateCopy.textContent = `Party certificate for ${formatCertificateName(
+    data.name,
+  )} · ${formatDate(
     label,
   )}${data.partyCode ? ` · Party ${data.partyCode}` : ''}`;
   el.certificateQrWrap.hidden = true;

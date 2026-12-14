@@ -8,6 +8,7 @@ import {
   resolveBoothCode,
   savePassPhrase,
   setUnauthorizedHandler,
+  updateProfileName,
   updateProfilePhoto,
 } from './api.js';
 import { AvatarCropper } from './avatar-crop.js';
@@ -32,6 +33,9 @@ import {
   createPlayerFromAccount,
   ensurePassPhrase,
   loadPlayer,
+  MAX_NAME_LENGTH,
+  sanitizeName,
+  updatePlayerName,
   updatePlayerPicture,
 } from './profile.js';
 import {
@@ -62,8 +66,8 @@ import {
   saveTheme,
   stageList,
 } from './storage.js';
-const WIN_CELEBRATION_MS = 1000;
-const WORDLE_WIN_CELEBRATION_MS = 1200;
+const WIN_CELEBRATION_MS = 1500;
+const WORDLE_WIN_CELEBRATION_MS = 1900;
 
 class PassHuntApp {
   constructor() {
@@ -79,6 +83,7 @@ class PassHuntApp {
     this.googleDrag = null;
     this.authenticated = false;
     this.resetBusy = false;
+    this.profileNameBusy = false;
     this.sessionReady = null;
     this.authMode = 'login';
     this.manualFormOpen = false;
@@ -130,8 +135,6 @@ class PassHuntApp {
       onFinish: (outcome) => this.handleStageFinish(outcome),
     });
     this.avatarCropper = new AvatarCropper();
-    this.scanIntent = 'solo';
-    this.codeIntent = 'solo';
     this.lobbyResult = false;
     this.winCelebrationAt = 0;
     this.winPopupPending = false;
@@ -200,7 +203,10 @@ class PassHuntApp {
       profileAvatarInitial: byId('profile-avatar-initial'),
       profileAvatarImage: byId('profile-avatar-image'),
       profileSource: byId('profile-source'),
-      profileName: byId('profile-name'),
+      profileNameForm: byId('profile-name-form'),
+      profileNameInput: byId('profile-name-input'),
+      profileNameSave: byId('profile-name-save'),
+      profileNameStatus: byId('profile-name-status'),
       profileEmail: byId('profile-email'),
       profilePhotoButton: byId('profile-photo-button'),
       profilePhotoInput: byId('profile-photo-input'),
@@ -364,6 +370,14 @@ class PassHuntApp {
     }
     this.el.profileLogout.addEventListener('click', () => this.handleLogout());
     this.el.profileReset.addEventListener('click', () => this.openResetDialog());
+    this.el.profileNameForm.addEventListener('submit', (event) =>
+      this.handleProfileNameSubmit(event),
+    );
+    this.el.profileNameInput.addEventListener('input', () => {
+      this.el.profileNameStatus.textContent = '';
+      this.el.profileNameStatus.classList.remove('is-error');
+      this.el.profileNameInput.removeAttribute('aria-invalid');
+    });
     this.el.resetCancel.addEventListener('click', () => this.el.resetDialog.close());
     this.el.resetConfirm.addEventListener('click', () => this.handleResetProgress());
     this.el.profilePhotoButton.addEventListener('click', () =>
@@ -753,7 +767,9 @@ class PassHuntApp {
       return;
     }
 
-    this.el.profileName.textContent = this.player.name;
+    this.el.profileNameInput.value = this.player.name;
+    this.el.profileNameStatus.textContent = '';
+    this.el.profileNameStatus.classList.remove('is-error');
     this.el.profileEmail.textContent = this.player.email || 'No email available';
     this.el.profileSource.textContent =
       this.player.source === 'google'
@@ -817,6 +833,66 @@ class PassHuntApp {
       this.resetBusy = false;
       this.el.resetConfirm.disabled = false;
       this.el.resetConfirm.textContent = 'Delete my progress';
+    }
+  }
+
+  async handleProfileNameSubmit(event) {
+    event.preventDefault();
+
+    if (this.profileNameBusy || !this.authenticated || !this.player) {
+      return;
+    }
+
+    const name = sanitizeName(this.el.profileNameInput.value);
+
+    if (name.length < 2) {
+      this.el.profileNameStatus.textContent = 'Use at least 2 characters.';
+      this.el.profileNameStatus.classList.add('is-error');
+      this.el.profileNameInput.setAttribute('aria-invalid', 'true');
+      this.el.profileNameInput.focus({ preventScroll: true });
+      return;
+    }
+
+    if (name.length > MAX_NAME_LENGTH) {
+      this.el.profileNameStatus.textContent = `Keep your name under ${MAX_NAME_LENGTH} characters.`;
+      this.el.profileNameStatus.classList.add('is-error');
+      this.el.profileNameInput.setAttribute('aria-invalid', 'true');
+      this.el.profileNameInput.focus({ preventScroll: true });
+      return;
+    }
+
+    if (name === this.player.name) {
+      this.el.profileNameInput.value = name;
+      this.el.profileNameStatus.textContent = 'That is already your name.';
+      return;
+    }
+
+    this.profileNameBusy = true;
+    this.el.profileNameSave.disabled = true;
+    this.el.profileNameSave.textContent = 'Saving…';
+    this.el.profileNameStatus.textContent = '';
+    this.el.profileNameStatus.classList.remove('is-error');
+
+    try {
+      const payload = await updateProfileName(name);
+      this.player = updatePlayerName(this.player, payload?.user?.name || name);
+      this.updateProfileButton();
+      this.syncProfileDialog();
+      this.showToast('Name updated');
+    } catch (error) {
+      if (error.status === 401) {
+        this.handleUnauthorized();
+        return;
+      }
+
+      this.el.profileNameStatus.textContent =
+        error.message || 'Your name could not be saved. Try again.';
+      this.el.profileNameStatus.classList.add('is-error');
+      this.el.profileNameInput.setAttribute('aria-invalid', 'true');
+    } finally {
+      this.profileNameBusy = false;
+      this.el.profileNameSave.disabled = false;
+      this.el.profileNameSave.textContent = 'Save';
     }
   }
 
@@ -1286,7 +1362,7 @@ class PassHuntApp {
 
       if (saved) {
         if (this.authenticated) {
-          this.openStage(saved);
+          this.routeStageToParty(saved);
         } else {
           this.pendingStage = saved;
           savePendingStage(saved);
@@ -1303,8 +1379,36 @@ class PassHuntApp {
       return;
     }
 
+    this.routeStageToParty(stage);
+  }
+
+  routeStageToParty(stage) {
+    if (!stage) {
+      return;
+    }
+
+    if (stage.id === 'DEMO' || stage.booth === 'DEMO') {
+      this.showToast('Demo mode is disabled.');
+      return;
+    }
+
+    if (!this.authenticated || !this.player) {
+      this.pendingStage = stage;
+      savePendingStage(stage);
+      this.openAuthDialog({ intent: 'stage' });
+      return;
+    }
+
+    this.pendingStage = null;
     clearStageFromLocation();
-    this.openStage(stage);
+    clearPendingStage();
+    this.startMusic();
+    this.lobby?.setPendingBooth(stage.booth);
+    this.navigate('lobby');
+
+    if (this.lobby?.state) {
+      this.lobby.claimPendingBooth();
+    }
   }
 
   requestScanFlow() {
@@ -1336,7 +1440,7 @@ class PassHuntApp {
       return;
     }
 
-    this.startScanFlow('lobby');
+    this.startScanFlow();
   }
 
   openLobbyCodeDialog() {
@@ -1344,7 +1448,7 @@ class PassHuntApp {
       return;
     }
 
-    this.openCodeDialog('lobby');
+    this.openCodeDialog();
   }
 
   activeLobbyReady() {
@@ -1391,7 +1495,7 @@ class PassHuntApp {
         }
 
         this.handlePartyComplete(lobby, { earnedEntry, delayed: true });
-      }, 1200);
+      }, 1600);
       return;
     }
 
@@ -2168,8 +2272,8 @@ class PassHuntApp {
 
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       error = 'Enter a valid email address.';
-    } else if (this.authMode === 'register' && (name.length < 2 || name.length > 24)) {
-      error = 'Use a display name between 2 and 24 characters.';
+    } else if (this.authMode === 'register' && (name.length < 2 || name.length > 60)) {
+      error = 'Use a display name between 2 and 60 characters.';
     } else if (
       this.authMode === 'register' &&
       (password.length < 10 || !/[a-z]/i.test(password) || !/[0-9]/.test(password))
@@ -2262,7 +2366,7 @@ class PassHuntApp {
       this.pendingStage = null;
       clearStageFromLocation();
       clearPendingStage();
-      this.openStage(stage);
+      this.routeStageToParty(stage);
       return;
     }
 
@@ -2303,9 +2407,11 @@ class PassHuntApp {
     this.player = null;
     this.progress = { stages: {}, verified: false, verifiedAt: null };
     this.lobby?.deactivate();
+    this.lobby?.clearPendingBooth();
     this.lobby?.showIntro();
     clearPlayer();
     clearProgress();
+    clearPendingStage();
     this.updateProfileButton();
     this.refreshProgress();
 
@@ -2484,12 +2590,11 @@ class PassHuntApp {
     return this.player;
   }
 
-  startScanFlow(intent = 'solo') {
+  startScanFlow() {
     if (!this.ensurePlayer()) {
       return;
     }
 
-    this.scanIntent = intent;
     this.startMusic();
     this.navigate('scan');
   }
@@ -2653,6 +2758,10 @@ class PassHuntApp {
     if (!force && this.currentScreen === 'stage' && this.isStagePlaying()) {
       this.openDialog(this.el.leaveDialog);
       return;
+    }
+
+    if (this.currentScreen === 'lobby') {
+      this.lobby?.clearPendingBooth();
     }
 
     this.leaveStageNow();
@@ -3135,21 +3244,7 @@ class PassHuntApp {
 
     this.scanner.stop();
     this.startMusic();
-
-    if (this.scanIntent === 'lobby') {
-      this.scanIntent = 'solo';
-      this.navigate('lobby');
-      this.lobby
-        ?.selectStage(stage.booth)
-        .then((selected) => {
-          if (!selected) {
-            this.navigate('lobby');
-          }
-        });
-      return true;
-    }
-
-    this.openStage(stage);
+    this.routeStageToParty(stage);
     return true;
   }
 
@@ -3213,8 +3308,7 @@ class PassHuntApp {
     }
   }
 
-  openCodeDialog(intent = 'solo') {
-    this.codeIntent = intent;
+  openCodeDialog() {
     this.el.codeError.textContent = '';
     this.el.codeInput.removeAttribute('aria-invalid');
     this.el.codeInput.value = '';
@@ -3275,20 +3369,7 @@ class PassHuntApp {
 
     this.el.codeDialog.close();
     this.startMusic();
-
-    if (this.codeIntent === 'lobby') {
-      this.codeIntent = 'solo';
-      this.navigate('lobby');
-      const selected = await this.lobby?.selectStage(stage.booth);
-
-      if (!selected) {
-        this.navigate('lobby');
-      }
-
-      return;
-    }
-
-    this.openStage(stage);
+    this.routeStageToParty(stage);
   }
 
   handleStageFinish(outcome) {

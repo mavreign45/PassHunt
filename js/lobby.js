@@ -15,11 +15,14 @@ import {
   certificateFileName,
   downloadCertificate,
   drawCertificate,
+  formatCertificateName,
 } from './certificate.js';
 import { createPassSentence } from './passphrase.js';
 import { passSerial } from './qr.js';
 
 const LOBBY_CODE_PATTERN = /^[A-Z0-9]{6}$/;
+const BOOTH_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,15}$/;
+const PENDING_BOOTH_KEY = 'passhunt.pendingBooth.v1';
 const POLL_INTERVAL = 2500;
 const GAME_POLL_INTERVAL = 1200;
 const GAME_LABELS = {
@@ -58,9 +61,12 @@ export class LobbyManager {
     this.renderedCertificate = '';
     this.lastTurnPlayerId = null;
     this.gameWatching = false;
+    this.pendingBooth = readStoredBooth();
+    this.claimingBooth = false;
 
     this.cacheElements();
     this.bindEvents();
+    this.renderPendingBooth();
   }
 
   cacheElements() {
@@ -68,6 +74,7 @@ export class LobbyManager {
 
     this.el = {
       intro: byId('lobby-intro'),
+      pending: byId('lobby-pending'),
       room: byId('lobby-room'),
       createForm: byId('lobby-create-form'),
       nameInput: byId('lobby-name-input'),
@@ -134,6 +141,7 @@ export class LobbyManager {
       this.render();
       this.refresh(true);
       this.startPolling();
+      this.claimPendingBooth();
       return;
     }
 
@@ -162,6 +170,7 @@ export class LobbyManager {
 
       if (payload?.lobby) {
         this.applyLobby(payload.lobby);
+        this.claimPendingBooth();
       } else {
         this.showIntro();
       }
@@ -396,6 +405,7 @@ export class LobbyManager {
       if (payload?.lobby) {
         this.el.nameInput.value = '';
         this.applyLobby(payload.lobby);
+        this.claimPendingBooth();
         this.callbacks.toast(
           payload.existing
             ? 'You are already in a party'
@@ -442,6 +452,7 @@ export class LobbyManager {
       if (payload?.lobby) {
         this.el.joinCode.value = '';
         this.applyLobby(payload.lobby);
+        this.claimPendingBooth();
         this.callbacks.toast(`Joined ${payload.lobby.name}`);
       }
     } catch (error) {
@@ -453,20 +464,63 @@ export class LobbyManager {
     }
   }
 
-  async selectStage(booth) {
-    if (!this.state) {
-      this.callbacks.toast('Join a party before choosing a booth');
+  setPendingBooth(booth) {
+    const value = String(booth ?? '').trim().toUpperCase();
+    this.pendingBooth = BOOTH_PATTERN.test(value) ? value : null;
+    storeBooth(this.pendingBooth);
+    this.renderPendingBooth();
+  }
+
+  clearPendingBooth() {
+    this.pendingBooth = null;
+    storeBooth(null);
+    this.renderPendingBooth();
+  }
+
+  renderPendingBooth() {
+    if (!this.el.pending) {
+      return;
+    }
+
+    this.el.pending.hidden = !this.pendingBooth;
+    this.el.pending.textContent = this.pendingBooth
+      ? `Booth ${this.pendingBooth} scanned. Create or join a party to play it.`
+      : '';
+  }
+
+  async claimPendingBooth() {
+    if (!this.pendingBooth || !this.state || this.claimingBooth) {
       return false;
     }
 
-    if (this.busy) {
+    const lobby = this.state;
+    const booth = this.pendingBooth;
+
+    if (lobby.status !== 'active') {
+      this.clearPendingBooth();
+      this.callbacks.toast('Your party is no longer accepting booths');
       return false;
     }
 
-    this.busy = true;
+    if (lobby.stage || lobby.game) {
+      this.clearPendingBooth();
+      this.callbacks.toast('Your party already has a booth in play');
+      return false;
+    }
+
+    if (!lobby.viewer.isLeader && !lobby.viewer.isTurn) {
+      this.clearPendingBooth();
+      this.callbacks.toast(
+        'Only the party leader or the turn player can choose the next booth',
+      );
+      return false;
+    }
+
+    this.clearPendingBooth();
+    this.claimingBooth = true;
 
     try {
-      const payload = await selectPartyBooth(this.state.code, booth);
+      const payload = await selectPartyBooth(lobby.code, booth);
 
       if (payload?.lobby) {
         this.applyLobby(payload.lobby);
@@ -474,10 +528,12 @@ export class LobbyManager {
         return true;
       }
     } catch (error) {
+      // A failed selection keeps the booth so the player can retry.
+      this.setPendingBooth(booth);
       this.setRoomError(error.message || 'Could not select that booth.');
       this.callbacks.toast(error.message || 'Could not select that booth');
     } finally {
-      this.busy = false;
+      this.claimingBooth = false;
     }
 
     return false;
@@ -936,12 +992,12 @@ export class LobbyManager {
           year: 'numeric',
         }).format(date);
 
-    this.el.completeCopy.textContent = `Party certificate issued to ${
-      player?.name || 'Hunter'
-    } after ${lobby.name} collected all five words on ${dateLabel}.`;
+    this.el.completeCopy.textContent = `Party certificate issued to ${formatCertificateName(
+      player?.name || 'Hunter',
+    )} after ${lobby.name} collected all five words on ${dateLabel}.`;
 
     const serial = this.certificateSerial();
-    const key = `${lobby.code}:${player?.id || 'guest'}:${serial}`;
+    const key = `${lobby.code}:${player?.id || 'guest'}:${player?.name || ''}:${serial}`;
 
     if (this.renderedCertificate !== key) {
       this.renderCertificate();
@@ -979,7 +1035,9 @@ export class LobbyManager {
 
     this.el.certificateCanvas.setAttribute(
       'aria-label',
-      `Pass Hunt party completion certificate for ${player.name}, issued ${label}`,
+      `Pass Hunt party completion certificate for ${formatCertificateName(
+        player.name,
+      )}, issued ${label}`,
     );
 
     try {
@@ -1005,7 +1063,7 @@ export class LobbyManager {
       return false;
     }
 
-    this.renderedCertificate = `${lobby.code}:${player.id}:${serial}`;
+    this.renderedCertificate = `${lobby.code}:${player.id}:${player.name || ''}:${serial}`;
     return true;
   }
 
@@ -1031,5 +1089,28 @@ export class LobbyManager {
 
   setRoomError(message) {
     this.el.roomError.textContent = message;
+  }
+}
+
+function readStoredBooth() {
+  try {
+    const value = String(window.sessionStorage.getItem(PENDING_BOOTH_KEY) || '')
+      .trim()
+      .toUpperCase();
+    return BOOTH_PATTERN.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeBooth(value) {
+  try {
+    if (value) {
+      window.sessionStorage.setItem(PENDING_BOOTH_KEY, value);
+    } else {
+      window.sessionStorage.removeItem(PENDING_BOOTH_KEY);
+    }
+  } catch {
+    // Scanning still works for this page load without session storage.
   }
 }

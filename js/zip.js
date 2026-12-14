@@ -309,7 +309,13 @@ export class ZipGame {
     this.partyMoved = false;
     this.partyCheckpointsAtStart = new Set();
 
-    for (const index of this.path) {
+    // The checkpoint that ended the previous turn is not locked: the next
+    // player may rewind and reroute to it, so reaching it again passes the
+    // turn and a bad route can be corrected without also tracing the next
+    // checkpoint.
+    for (let position = 0; position < this.path.length - 1; position += 1) {
+      const index = this.path[position];
+
       if (this.puzzle?.checkpoints.has(index)) {
         this.partyCheckpointsAtStart.add(index);
       }

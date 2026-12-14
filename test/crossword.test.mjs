@@ -173,6 +173,57 @@ test('party: a wrong word is sent for the server to judge', () => {
   assert.equal(game.partyCanPlay, false);
 });
 
+test('party: a wrong-word reveal shows the red letters before the cleared board', async () => {
+  const moves = [];
+  const { game, puzzle } = startParty((move) => moves.push(move));
+  const slot = slotByAnswer(puzzle, 'MARS');
+  const wrongEntries = puzzle.grid.map((row) => row.map(() => ''));
+  const wrongKeys = [];
+
+  slot.cells.forEach((cell, index) => {
+    wrongEntries[cell.row][cell.column] = 'MARZ'[index];
+    if ('MARZ'[index] !== slot.answer[index]) {
+      wrongKeys.push(`${cell.row}:${cell.column}`);
+    }
+  });
+
+  game.applyPartyState(
+    {
+      puzzle,
+      entries: puzzle.grid.map((row) => row.map(() => '')),
+      mistakes: 1,
+      totalMistakes: 0,
+      checked: false,
+      wrong: [],
+      locked: [],
+      solvedSlots: [],
+      status: 'playing',
+      reveal: {
+        id: 1,
+        entries: wrongEntries,
+        wrong: wrongKeys,
+        message: 'Not quite — the wrong letters were cleared. Turn passes to the next player.',
+      },
+    },
+    { canPlay: false },
+  );
+
+  assert.equal(game.partyCanPlay, false);
+  assert.equal(game.wrong.size, wrongKeys.length);
+  assert.equal(
+    game.entries[slot.cells[0].row][slot.cells[0].column],
+    'M',
+    'the rejected letters are visible during the reveal',
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+
+  assert.equal(game.entries.flat().filter(Boolean).length, 0);
+  assert.equal(game.wrong.size, 0);
+  assert.equal(game.partyCanPlay, false);
+  game.deactivate();
+});
+
 test('party: input is ignored when it is not this player\'s turn', () => {
   const moves = [];
   const game = new CrosswordGame({ onFinish: () => {} });
@@ -432,4 +483,22 @@ test('party: a waiting player can keep a clue selected for reading', () => {
   assert.deepEqual(game.selection, selected);
   assert.equal(game.partyCanPlay, false);
   assert.equal(moves.length, 0);
+});
+
+test('the pre-built crossword bank uses the current easy clue bank', async () => {
+  const { CROSSWORD_CLUES } = await import('../js/crossword-questions.js');
+  const { CROSSWORD_BANK } = await import('../lib/crossword-bank.mjs');
+  const clues = new Map(CROSSWORD_CLUES.map((entry) => [entry.answer, entry.clue]));
+
+  assert.ok(CROSSWORD_BANK.length >= 50);
+
+  for (const puzzle of CROSSWORD_BANK) {
+    for (const slot of puzzle.slots) {
+      assert.equal(
+        slot.clue,
+        clues.get(slot.answer),
+        `${slot.answer} should use its current clue; run scripts/build-crossword-bank.mjs`,
+      );
+    }
+  }
 });

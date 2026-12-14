@@ -3,7 +3,7 @@ import { ClownfishScene } from './clownfish-scene.js';
 
 const POINTS_TO_WIN = 5;
 const QUESTION_SECONDS = 15;
-const ANSWER_REVEAL_MS = 300;
+const ANSWER_REVEAL_MS = 1400;
 const WIN_DELAY_MS = 0;
 
 const ZONES = Object.freeze([
@@ -194,7 +194,12 @@ export class ClownfishGame {
 
     this.partyCanPlay = Boolean(canPlay) && !this.won && !this.awaitingEcho;
     this.answerLocked = this.won;
-    this.partyEndsAt = endsAtFrom(remainingMs);
+    const holdingReveal = Boolean(reveal && key !== this.shownRevealKey);
+    this.partyEndsAt = endsAtFrom(
+      Number.isFinite(remainingMs)
+        ? remainingMs + (holdingReveal ? ANSWER_REVEAL_MS : 0)
+        : remainingMs,
+    );
     this.stopTimer();
     this.clearPresentTimer();
     this.root.classList.toggle('is-won', this.won);

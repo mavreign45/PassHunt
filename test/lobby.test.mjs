@@ -155,8 +155,13 @@ test('a fish move starts a shared 15-second countdown for the next question', ()
 
   assert.equal(result.error, undefined);
   const untilDeadline = result.lobby.game.deadline - before;
-  assert.ok(untilDeadline >= 14900 && untilDeadline < 16300, `deadline ${untilDeadline}ms`);
+  assert.ok(untilDeadline >= 16300 && untilDeadline < 17800, `deadline ${untilDeadline}ms`);
   assert.equal(result.lobby.game.state.points, 1);
+  const pub = publicLobby(result.lobby, 'P-leader');
+  assert.ok(
+    pub.game.remainingMs >= 14800 && pub.game.remainingMs <= 15000,
+    `public remaining ${pub.game.remainingMs}ms`,
+  );
 });
 
 test('a client cannot claim a party win without solving it', () => {

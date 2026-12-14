@@ -187,7 +187,7 @@ test('fish: every player sees the reveal before the next question', async () => 
   assert.equal(game.input.classList.contains('is-wrong'), true);
   assert.match(game.message.textContent, new RegExp(deck[0].answer));
 
-  await sleep(350);
+  await sleep(1500);
   assert.equal(game.input.value, '');
   assert.equal(game.question.textContent, deck[1].prompt);
   game.deactivate();
@@ -267,12 +267,12 @@ test('lingo: a wrong answer costs one point and the run keeps going', async () =
   game.answer(rightIndex(game.current));
   assert.equal(game.points, 1);
 
-  await sleep(700);
+  await sleep(1500);
   game.answer(wrongIndex(game.current));
   assert.equal(game.points, 0);
   assert.equal(game.isPlaying, true);
 
-  await sleep(700);
+  await sleep(1500);
   game.answer(wrongIndex(game.current));
   assert.equal(game.points, 0, 'points never go below zero');
   assert.equal(game.isPlaying, true);
@@ -347,7 +347,7 @@ test('lingo: the server reveal shows before the next question', async () => {
   );
 
   assert.match(game.feedback.textContent, /One point lost/);
-  await sleep(350);
+  await sleep(1500);
   assert.equal(game.prompt.textContent, deck[1].prompt);
   game.deactivate();
 });

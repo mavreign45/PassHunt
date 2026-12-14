@@ -5,6 +5,7 @@ import {
 } from './crossword-core.js';
 
 const CELEBRATE_STEP_MS = 30;
+const PARTY_WRONG_REVEAL_MS = 1400;
 const KEYBOARD_ROWS = [
   [...'QWERTYUIOP'],
   [...'ASDFGHJKL'],
@@ -39,6 +40,10 @@ export class CrosswordGame {
     this.partyCanPlay = false;
     this.partyOnMove = null;
     this.partyState = null;
+    this.presentTimer = null;
+    this.deferredPartyState = null;
+    this.deferredPartyCanPlay = false;
+    this.shownRevealKey = null;
 
     this.root = document.querySelector('#crossword-stage');
     this.board = document.querySelector('#crossword-board');
@@ -70,6 +75,9 @@ export class CrosswordGame {
   }
 
   start(puzzle = null) {
+    this.clearPresentTimer();
+    this.deferredPartyState = null;
+    this.shownRevealKey = null;
     this.partyMode = false;
     this.partyCanPlay = false;
     this.partyOnMove = null;
@@ -192,6 +200,36 @@ export class CrosswordGame {
       return;
     }
 
+    const reveal = state.reveal && typeof state.reveal === 'object' ? state.reveal : null;
+    const revealKey = reveal ? JSON.stringify(reveal) : null;
+
+    if (reveal && revealKey !== this.shownRevealKey) {
+      this.clearPresentTimer();
+      this.shownRevealKey = revealKey;
+      this.deferredPartyState = state;
+      this.deferredPartyCanPlay = canPlay;
+      this.showPartyReveal(reveal);
+      this.presentTimer = window.setTimeout(() => {
+        this.presentTimer = null;
+        const nextState = this.deferredPartyState;
+        const nextCanPlay = this.deferredPartyCanPlay;
+        this.deferredPartyState = null;
+
+        if (!this.active || !this.partyMode || !nextState) {
+          return;
+        }
+
+        this.presentPartyState(nextState, { canPlay: nextCanPlay });
+      }, PARTY_WRONG_REVEAL_MS);
+      return;
+    }
+
+    this.clearPresentTimer();
+    this.deferredPartyState = null;
+    this.presentPartyState(state, { canPlay });
+  }
+
+  presentPartyState(state, { canPlay = false } = {}) {
     this.entries = state.entries.map((row) => [...row]);
     this.mistakes = Number.isInteger(state.mistakes) ? state.mistakes : 0;
     this.totalMistakes = Number.isInteger(state.totalMistakes)
@@ -228,6 +266,46 @@ export class CrosswordGame {
       this.focus();
     } else {
       this.setMessage('Waiting for the next player.');
+    }
+  }
+
+  showPartyReveal(reveal) {
+    if (
+      Array.isArray(reveal.entries) &&
+      reveal.entries.length === this.puzzle.rows
+    ) {
+      this.entries = reveal.entries.map((row) =>
+        row.map((cell) => {
+          const value = String(cell ?? '').toUpperCase().slice(0, 1);
+          return /^[A-Z]$/.test(value) ? value : '';
+        }),
+      );
+    }
+
+    this.checked = true;
+    this.wrong = new Set(Array.isArray(reveal.wrong) ? reveal.wrong : []);
+    this.partyCanPlay = false;
+
+    if (Number.isInteger(reveal.id)) {
+      this.mistakes = reveal.id;
+    }
+
+    this.root.classList.remove('is-won');
+    this.render();
+    this.root.classList.remove('is-shaking');
+    void this.root.offsetWidth;
+    this.root.classList.add('is-shaking');
+    this.setMessage(
+      reveal.message ||
+        'Not quite — the wrong letters were cleared. Turn passes to the next player.',
+      'error',
+    );
+  }
+
+  clearPresentTimer() {
+    if (this.presentTimer) {
+      window.clearTimeout(this.presentTimer);
+      this.presentTimer = null;
     }
   }
 
@@ -275,6 +353,9 @@ export class CrosswordGame {
   }
 
   deactivate() {
+    this.clearPresentTimer();
+    this.deferredPartyState = null;
+    this.shownRevealKey = null;
     this.active = false;
     this.solved = false;
     this.partyMode = false;

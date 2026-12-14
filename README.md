@@ -321,7 +321,8 @@ code.
 2. **Join a party** — create a party, share its code, or join with a code. Up to three
    signed-in players can be in a party.
 3. **Choose a booth** — the leader or the current turn player scans the booth QR, uploads a
-   QR image, or enters the booth code.
+   QR image, or enters the booth code. The server resolves the registered booth and selects
+   it for the party; nothing plays until a party has chosen it.
 4. **Play the shared board** — every member sees the same game state. Turns rotate after
    each move.
 5. **Collect the party pass** — the first time the party clears a booth, it earns one word
@@ -329,6 +330,25 @@ code.
 6. **Certificates together** — when the fifth word is earned, every member can download a
    party certificate from the lobby, named with their own display name and the same five
    words.
+
+### Scanning a printed booth QR
+
+A printed QR never opens a game on its own. Scanning one — with the camera, an uploaded
+image, or the printed code — always goes through sign-in and the party lobby first:
+
+- **Signed out:** the sign-in dialog opens and the scanned booth is remembered. After
+  signing in, the booth is still waiting.
+- **Signed in, no party:** the lobby opens with the booth held, shown as
+  *"Booth W1 scanned. Create or join a party to play it."* Creating or joining a party
+  selects that booth automatically.
+- **Signed in, already in a party:** the booth is selected for the party straight away if the
+  viewer is the leader or the current turn player; otherwise the app explains that the
+  leader or turn player must choose the booth.
+- **Party already playing:** the scanned booth is not queued, and the party is told a booth
+  is already in play.
+
+The held booth survives a page reload (it is stored in session storage), so a phone locking
+mid-join does not lose the scan.
 
 Party progress is the only pass shown in the app. The old per-player pass screen has been
 removed. The server still records individual booth attempts for host reporting and keeps
@@ -344,7 +364,8 @@ Party play lets a group find one shared pass together.
    booth is chosen the party locks, and new members cannot join.
 2. **Choose a booth** — the leader or the player whose turn it is scans the booth QR, uploads a
    QR image, or enters the booth code. The server resolves the registered booth and selects
-   its game for the party.
+   its game for the party. A printed QR link always lands in the lobby, never directly in a
+   game.
 3. **Play the same board together** — the turn player opens the booth, and the leader starts the
    shared game for each round. Every turn has a server-enforced 30-second limit (15 seconds in
    Clownfish Run), and the server decides every win, miss, and timeout; no host has to confirm a
@@ -355,7 +376,8 @@ Party play lets a group find one shared pass together.
    one completed crossword word. A wrong crossword word clears its wrong letters for the next
    player. On Word Zip, a turn continues from the path end until the next checkpoint letter is
    reached, and only reaching it passes the turn; releasing the pointer early keeps the turn, so
-   the player can keep tracing or undo and reroute. On Clownfish, the answer timer is shared:
+   the player can keep tracing or undo and reroute. If the previous route needs correcting, the
+   next player can rewind and reach that checkpoint again to pass the turn before moving on. On Clownfish, the answer timer is shared:
    every device counts down the same 15 seconds, and a timeout counts as a miss. A Lingo wrong
    answer costs one point and the run continues. When the party clears the booth, it earns one
    shared Pass Word and the turn rotates to the next member. The leader or the current turn player can pass a turn
@@ -385,7 +407,8 @@ attempts.
 
 The top bar of the home screen has a language placeholder (`EN`, read-only for now), a
 settings gear, the player avatar/profile, a light/dark switch, and the music toggle.
-The profile opens a read-only name/email card and a crop tool for replacing the avatar.
+The profile opens an editable name card (2–60 characters, so full names fit on the
+certificate), a read-only email, and a crop tool for replacing the avatar.
 
 Settings can change the text colour, bold text, typeface, and text size. They apply to every
 player screen and dialog and persist on the device. The music panel has a spinning vinyl
@@ -512,7 +535,8 @@ W3-X
 ```
 
 Legacy fixed-word and Sudoku links are still accepted, but Sudoku is solo-only and cannot be
-used by a party:
+used by a party. Every link below still goes through sign-in and the party lobby before any
+game opens:
 
 ```text
 http://localhost:8000/?booth=W1&word=CRANE&title=Pass%20Hunt%2001
@@ -681,7 +705,7 @@ from public.app_state;
 - Hidden legacy solo attempt recording kept for host reporting and backward compatibility.
 - Google sign-in through Supabase OAuth, plus manual email/password registration and login.
 - Supabase PostgreSQL profiles, Pass phrases, avatars, event data, and host analytics.
-- Read-only player profile with name, email, and a crop/zoom/rotate avatar editor.
+- Player profile with an editable display name, email, and a crop/zoom/rotate avatar editor.
 - Monochrome light and dark themes.
 - Looping soundtrack from the project MP3, with a persisted sound toggle.
 - Camera scanning, image-upload decoding, manual booth-code entry, and graceful camera errors.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const { createZipPuzzle } = await import('../js/zip.js');
+const { createZipPuzzle, ZipGame } = await import('../js/zip.js');
 
 const SIZE = 5;
 const CELL_COUNT = SIZE * SIZE;
@@ -44,6 +44,31 @@ test('zip solutions cover the grid with one continuous path', () => {
 
     assert.equal(letters, word, `${word} checkpoints should spell the word`);
   }
+});
+
+test('zip party turns unlock the previous endpoint so a correction can pass', () => {
+  const puzzle = createZipPuzzle('CRANE', 'W1');
+  const path = puzzle.solutionPath.slice(0, puzzle.checkpointIndexes[2] + 1);
+  const game = {
+    path,
+    partyEmitted: true,
+    partyMoved: true,
+    partyCheckpointsAtStart: new Set(),
+    puzzle,
+  };
+
+  ZipGame.prototype.beginPartyTurn.call(game);
+
+  const start = path[0];
+  const intermediate = path[puzzle.checkpointIndexes[1]];
+  const previousEndpoint = path[path.length - 1];
+
+  assert.equal(game.partyEmitted, false);
+  assert.equal(game.partyMoved, false);
+  assert.ok(game.partyCheckpointsAtStart.has(start));
+  assert.ok(game.partyCheckpointsAtStart.has(intermediate));
+  assert.equal(game.partyCheckpointsAtStart.has(previousEndpoint), false);
+  assert.equal(ZipGame.prototype.reachedNewCheckpoint.call(game), true);
 });
 
 test('zip puzzles are deterministic per booth and word', () => {

@@ -1,8 +1,8 @@
 import { LINGO_QUESTIONS } from './lingo-questions.js';
 
 const TARGET_POINTS = 10;
-const ADVANCE_DELAY_MS = 650;
-const ANSWER_REVEAL_MS = 300;
+const ADVANCE_DELAY_MS = 1400;
+const ANSWER_REVEAL_MS = 1400;
 const WIN_DELAY_MS = 0;
 
 export class LingoGame {
