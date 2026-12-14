@@ -371,8 +371,9 @@ Party play lets a group find one shared pass together.
    date. Party certificates are visually labelled `PARTY PASS` and download as
    `Pass-Hunt-Party-Certificate-…png`.
 
-Sudoku remains a solo-only game for now. If a party selects a Sudoku booth, the app returns
-to the lobby so the turn player can pass the turn or choose another booth.
+Sudoku is deprecated and solo-only. It is no longer offered in the host studio; a party that
+selects an existing Sudoku booth is returned to the lobby so the turn player can pass the turn
+or choose another booth.
 
 The leader can close the party; the next member is promoted automatically if the leader
 leaves. Lobby state is polled every 2.5 seconds while the party screen is open, and every
@@ -487,8 +488,8 @@ The host dashboard is party-only:
   are signed by the server and rejected if modified.
 - Customizable widget layout: **Customize** enables drag-to-reorder plus width and height
   controls, saved per host browser.
-- A standalone <http://localhost:8000/leaderboard> page with the same host session and live
-  refresh.
+- A standalone <http://localhost:8000/leaderboard> page with the same host session, live
+  party standings, and live refresh.
 - Two-second live refresh and a manual refresh button.
 - A storage badge showing `SUPABASE`, `SAVE ERROR`, or `NO STORAGE`.
 - Risk scoring from recent stage starts, recent guesses, instant clears, and total volume.

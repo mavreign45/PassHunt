@@ -6,10 +6,10 @@
     <meta name="robots" content="noindex" />
     <meta
       name="description"
-      content="Pass Hunt live leaderboard for solo hunters and party teams."
+      content="Pass Hunt live leaderboard for party teams."
     />
     <meta name="theme-color" content="#f5f5f1" />
-    <title>Pass Hunt Leaderboard</title>
+    <title>Pass Hunt Party Leaderboard</title>
     <link rel="icon" href="/assets/hampy-64.png" type="image/png" sizes="64x64" />
     <link rel="apple-touch-icon" href="/assets/hampy-180.png" />
     <link rel="stylesheet" href="/css/styles.css" />
@@ -34,38 +34,29 @@
     <main class="leaderboard-main">
       <div class="leaderboard-head">
         <div>
-          <p class="eyebrow">LIVE RESULTS</p>
-          <h1>Pass Hunt leaderboard</h1>
+          <p class="eyebrow">LIVE PARTIES</p>
+          <h1>Party leaderboard</h1>
           <p id="leaderboard-note">Waiting for the host session…</p>
-        </div>
-        <div class="host-filters" aria-label="Leaderboard view">
-          <span class="host-filters__label">VIEW</span>
-          <button class="host-filter is-active" type="button" data-leaderboard-filter="all">
-            Everyone
-          </button>
-          <button class="host-filter" type="button" data-leaderboard-filter="solo">Solo</button>
-          <button class="host-filter" type="button" data-leaderboard-filter="party">Party</button>
         </div>
       </div>
 
-      <section class="host-panel" aria-labelledby="solo-board-title">
+      <section class="host-panel" aria-labelledby="party-board-title">
         <div class="host-panel__head">
           <div>
-            <p class="eyebrow">SOLO HUNTERS</p>
-            <h2 id="solo-board-title">Personal pass leaderboard</h2>
+            <p class="eyebrow">TEAMS</p>
+            <h2 id="party-board-title">Party standings</h2>
           </div>
-          <span class="host-panel__note">Words first · fewer tries · faster time</span>
+          <span class="host-panel__note">Most words first · completed first</span>
         </div>
         <div class="host-table-wrap">
           <table class="host-table host-table--leaderboard">
             <thead>
               <tr>
                 <th scope="col">#</th>
-                <th scope="col">Player</th>
-                <th scope="col">Mode</th>
+                <th scope="col">Party</th>
+                <th scope="col">Members</th>
                 <th scope="col">Pass progress</th>
-                <th scope="col">Tries</th>
-                <th scope="col">Time</th>
+                <th scope="col">Updated</th>
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -73,15 +64,15 @@
           </table>
         </div>
         <p class="host-empty" id="leaderboard-page-empty" hidden>
-          No solo leaderboard entries yet.
+          No parties yet.
         </p>
       </section>
 
-      <section class="host-panel" id="party-board-panel" aria-labelledby="party-board-title">
+      <section class="host-panel" aria-labelledby="completed-parties-title">
         <div class="host-panel__head">
           <div>
-            <p class="eyebrow">PARTY TEAMS</p>
-            <h2 id="party-board-title">Completed party passes</h2>
+            <p class="eyebrow">COMPLETED</p>
+            <h2 id="completed-parties-title">Completed party passes</h2>
           </div>
           <span class="host-panel__note">Newest completions first</span>
         </div>
