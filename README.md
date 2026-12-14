@@ -420,7 +420,11 @@ the current theme and appearance settings.
 - Dragging is sampled along the pointer path, so a fast swipe cannot skip cells. Highlights
   apply immediately and the rounded Zip line follows the finger with a live leading segment.
 
-### Sudoku booth
+### Sudoku booth (legacy, solo only)
+
+Sudoku is deprecated for party play. The host studio no longer offers it, and a party cannot
+use a Sudoku booth. The player and server still read existing Sudoku links so old event data
+does not break.
 
 - A fresh 9×9 Sudoku grid with 3×3 boxes on every run.
 - Fill every row, column, and 3×3 box with the digits 1–9 exactly once.
@@ -452,7 +456,7 @@ Open <http://localhost:8000/host> and sign in.
 
 The host QR studio lets you:
 
-- Choose **Wordle**, **Word Zip**, or **Sudoku 9×9**.
+- Choose **Wordle**, **Word Zip**, **Clownfish Run**, **Lingo Run**, or **Crossword**.
 - Set the booth ID and optional stage name.
 - Choose **5, 6, or 7 Zip checkpoint letters** for Word Zip.
 - Register the booth and generate/download its QR.
@@ -465,29 +469,26 @@ succeeds, so staff cannot print a QR that the server will reject.
 Re-registering an existing booth with a different game or Zip letter count is refused. Use a
 new booth ID instead; this keeps previously printed QR codes valid.
 
-There is no fixed “secret word” field anymore. Challenge words and Sudoku grids are generated
-fresh by the player app on every run. The host dashboard records the actual word used for
-each word attempt, plus Sudoku clears, mistakes, and completion time.
+There is no fixed “secret word” field anymore. Challenge words and grids are generated fresh
+by the player app on every run.
 
-The dashboard includes:
+The host dashboard is party-only:
 
-- Overall pass progress (out of five words), collected Pass Words, and booth clears.
-- **Everyone / Solo / Party** filters for leaderboard and player views.
-- **Players** cards with display name, email, IP address, approximate location, last login,
-  login count, party badges, risk flags, and any historical check-in details retained from
-  earlier event data.
+- Party leaderboard ranked by collected Pass Words.
+- **Everyone / In a party** player filter.
+- **Players** cards with display name, email, party memberships, IP address, approximate
+  location, last login, login count, and risk flags.
 - **Parties & certificates** cards for live parties and completed party passes.
 - Certificate download for each member of a completed party.
+- Checkpoint cards showing every party clear and the Pass Word it earned.
+- Recent team clears with the party, player, booth, and Pass Word.
 - A **Generate download QR** action that creates a signed `/certificate.html#…` link;
   scanning it on another device opens and downloads the certificate there. Certificate links
   are signed by the server and rejected if modified.
 - Customizable widget layout: **Customize** enables drag-to-reorder plus width and height
   controls, saved per host browser.
-- A standalone <http://localhost:8000/leaderboard> page with the same host session, live
-  refresh, and Solo/Party views.
-- Checkpoint results and leaderboards.
-- Latest answers, Zip completions, and Sudoku grid clears.
-- Pass-ready status.
+- A standalone <http://localhost:8000/leaderboard> page with the same host session and live
+  refresh.
 - Two-second live refresh and a manual refresh button.
 - A storage badge showing `SUPABASE`, `SAVE ERROR`, or `NO STORAGE`.
 - Risk scoring from recent stage starts, recent guesses, instant clears, and total volume.
@@ -497,25 +498,28 @@ The dashboard includes:
 
 ## QR and manual code formats
 
-New random-challenge booths use:
+New party booths use:
 
 ```text
 http://localhost:8000/?booth=W1&game=wordle&title=Pass%20Hunt%2001
 http://localhost:8000/?booth=W2&game=zip&letters=6&title=Zip%20Stage%2002
-http://localhost:8000/?booth=W3&game=sudoku&title=Sudoku%20Stage%2003
+http://localhost:8000/?booth=W3&game=crossword&title=Crossword%20Stage%2003
 
 W1-W
 W2-Z6
-W3-S
+W3-X
 ```
 
-Legacy fixed-word links and codes are still accepted:
+Legacy fixed-word and Sudoku links are still accepted, but Sudoku is solo-only and cannot be
+used by a party:
 
 ```text
 http://localhost:8000/?booth=W1&word=CRANE&title=Pass%20Hunt%2001
+http://localhost:8000/?booth=W4&game=sudoku&title=Sudoku%20Stage%2004
 PASSHUNT:v1:W1:CRANE:Pass%20Hunt%2001
 W1-CRANE
 W2-Z-SLATE
+W4-S
 ```
 
 ## Data and reset
@@ -668,8 +672,8 @@ from public.app_state;
 - Wordle with colour feedback, an unlimited guess count, and a fresh random answer per run.
 - Word Zip with 5–7 checkpoint letters, random words, full-grid path tracing, and progressive
   hints.
-- 9×9 Sudoku with a fresh easy grid, unique solution, wrong-placement feedback, and an
-  on-screen number pad.
+- Legacy 9×9 Sudoku support for old links only; it is not offered in the host studio or
+  party play.
 - Party-first home screen with one **Let's Play** action that opens the lobby.
 - Turn-based party lobbies for up to three players, with one synchronized board, rotating moves,
   a shared five-word pass, a live progress meter, and per-member certificates.

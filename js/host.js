@@ -589,7 +589,7 @@ function renderDashboard(dashboard) {
 }
 
 function setFilter(filter) {
-  state.filter = ['all', 'solo', 'party'].includes(filter) ? filter : 'all';
+  state.filter = ['all', 'party'].includes(filter) ? filter : 'all';
 
   for (const button of el.filterButtons) {
     button.classList.toggle('is-active', button.dataset.hostFilter === state.filter);
@@ -601,15 +601,61 @@ function setFilter(filter) {
 }
 
 function playerMatchesFilter(player) {
-  if (state.filter === 'solo') {
-    return Boolean(player.modes?.solo);
-  }
+  return state.filter !== 'party' || Boolean(player.modes?.party);
+}
 
-  if (state.filter === 'party') {
-    return Boolean(player.modes?.party);
-  }
+function dashboardParties(dashboard) {
+  const active = (dashboard.lobbies || []).map((lobby) => ({
+    code: lobby.code,
+    name: lobby.name,
+    status: 'live',
+    leaderName: lobby.leaderName,
+    memberNames: lobby.memberNames || [],
+    memberCount:
+      Number(lobby.members) || (Array.isArray(lobby.memberNames) ? lobby.memberNames.length : 0),
+    collectedEntries: Array.isArray(lobby.collectedEntries) ? lobby.collectedEntries : [],
+    stage: lobby.stage || null,
+    updatedAt: lobby.updatedAt,
+    completedAt: null,
+  }));
+  const completed = (dashboard.partyCompletions || []).map((party) => ({
+    ...party,
+    status: 'complete',
+    memberNames:
+      party.memberNames ||
+      (Array.isArray(party.members) ? party.members.map((member) => member.name) : []),
+    memberCount:
+      Array.isArray(party.members) ? party.members.length : Number(party.members) || 0,
+    collectedEntries: Array.isArray(party.collectedEntries)
+      ? party.collectedEntries
+      : Array.isArray(party.collected)
+        ? party.collected
+        : [],
+    updatedAt: party.completedAt,
+  }));
 
-  return true;
+  return [...active, ...completed];
+}
+
+function sortedParties(dashboard) {
+  return dashboardParties(dashboard).sort((left, right) => {
+    const leftWords = left.collectedEntries.length;
+    const rightWords = right.collectedEntries.length;
+
+    if (leftWords !== rightWords) {
+      return rightWords - leftWords;
+    }
+
+    if (left.status !== right.status) {
+      return left.status === 'complete' ? -1 : 1;
+    }
+
+    return String(right.updatedAt || '').localeCompare(String(left.updatedAt || ''));
+  });
+}
+
+function partyWords(party) {
+  return party.collectedEntries.map((entry) => entry.code).filter(Boolean);
 }
 
 function renderPlayers(dashboard) {
@@ -663,42 +709,20 @@ function playerCard(player) {
   const identity = document.createElement('div');
   identity.className = 'host-player-card__identity';
 
-  if (player.hasPhoto) {
-    const photo = document.createElement('a');
-    photo.className = 'host-player-card__photo';
-    photo.href = `/api/host/player/${encodeURIComponent(player.id)}/photo`;
-    photo.target = '_blank';
-    photo.rel = 'noopener';
-    const image = document.createElement('img');
-    image.src = photo.href;
-    image.alt = `${player.name} check-in photo`;
-    image.loading = 'lazy';
-    photo.append(image);
-    identity.append(photo);
-  } else {
-    const placeholder = document.createElement('span');
-    placeholder.className = 'host-player-card__photo host-player-card__photo--initial';
-    placeholder.textContent = String(player.name || '?').trim().charAt(0).toUpperCase();
-    identity.append(placeholder);
-  }
+  const placeholder = document.createElement('span');
+  placeholder.className = 'host-player-card__photo host-player-card__photo--initial';
+  placeholder.textContent = String(player.name || '?').trim().charAt(0).toUpperCase();
+  identity.append(placeholder);
 
   const name = document.createElement('strong');
-  name.textContent = player.fullName || player.name;
-  const fullName = document.createElement('span');
-  fullName.textContent = player.fullName
-    ? `Display name: ${player.name}`
-    : 'Real full name not set';
+  name.textContent = player.name;
   const account = document.createElement('span');
-  account.textContent = [player.gmail || player.email, player.gmailName]
-    .filter(Boolean)
-    .join(' · ') || 'No Gmail captured';
+  account.textContent = player.email || 'No email';
+  const playerId = document.createElement('span');
+  playerId.textContent = `${player.id} · ${player.provider || 'account'}`;
   const badges = document.createElement('span');
   badges.className = 'host-player-card__badges';
-  badges.append(
-    hostBadge(player.modes?.solo ? 'SOLO' : 'NO SOLO'),
-    hostBadge(player.modes?.party ? 'PARTY' : 'NO PARTY'),
-    hostBadge(player.phone || player.fullName ? 'CHECKED IN' : 'CHECK-IN MISSING'),
-  );
+  badges.append(hostBadge(player.modes?.party ? 'IN PARTY' : 'NO PARTY'));
 
   if (player.blocked) {
     badges.append(hostBadge('BLOCKED'));
@@ -706,12 +730,22 @@ function playerCard(player) {
     badges.append(hostBadge(`RISK ${player.risk.score}/10`));
   }
 
-  identity.append(name, fullName, account, badges);
+  identity.append(name, account, playerId, badges);
+
+  const memberships = Array.isArray(player.partyMemberships) ? player.partyMemberships : [];
+  const partySummary = memberships.length
+    ? memberships
+        .map(
+          (party) =>
+            `${party.name} (${party.status === 'complete' ? 'DONE' : `${party.collected}/5`})`,
+        )
+        .join(' · ')
+    : '—';
 
   const facts = document.createElement('dl');
   facts.className = 'host-player-card__facts';
   facts.append(
-    fact('PHONE', player.phone ? phoneLink(player.phone) : '—'),
+    fact('PARTIES', partySummary),
     fact('IP', player.presence?.ip || '—'),
     fact('LOCATION', locationLink(player)),
     fact('LAST LOGIN', player.lastLoginAt ? formatRelative(player.lastLoginAt) : '—'),
@@ -726,15 +760,6 @@ function playerCard(player) {
 
   const actions = document.createElement('div');
   actions.className = 'host-player-card__actions';
-
-  if (player.soloCertificate) {
-    const certificate = document.createElement('button');
-    certificate.className = 'button button--secondary';
-    certificate.type = 'button';
-    certificate.textContent = 'Solo certificate';
-    certificate.addEventListener('click', () => openPlayerCertificate(player));
-    actions.append(certificate);
-  }
 
   const access = document.createElement('button');
   access.className = player.blocked ? 'button button--secondary' : 'button button--quiet';
@@ -790,13 +815,6 @@ function fact(label, value) {
   return item;
 }
 
-function phoneLink(phone) {
-  const link = document.createElement('a');
-  link.href = `tel:${String(phone).replace(/[^\d+]/g, '')}`;
-  link.textContent = phone;
-  return link;
-}
-
 function locationLink(player) {
   const checkin = player.checkin;
   const presence = player.presence;
@@ -835,14 +853,17 @@ function locationLink(player) {
 }
 
 function renderSummary(dashboard) {
+  const parties = dashboardParties(dashboard);
   const values = [
     ['PLAYERS', dashboard.totals.players],
-    ['SOLO', dashboard.totals.soloPlayers || 0],
     ['PARTY PLAYERS', dashboard.totals.partyPlayers || 0],
     ['LIVE PARTIES', dashboard.totals.lobbies || 0],
     ['COMPLETED PARTIES', dashboard.totals.partyCompletions || 0],
     ['CHECKPOINTS', dashboard.totals.checkpoints],
-    ['FULL PASSES', dashboard.totals.fullPasses],
+    [
+      'PASS WORDS',
+      parties.reduce((total, party) => total + party.collectedEntries.length, 0),
+    ],
   ];
 
   el.summary.replaceChildren();
@@ -860,94 +881,88 @@ function renderSummary(dashboard) {
 }
 
 function renderLeaderboard(dashboard) {
-  const players = (dashboard.leaderboard || []).filter(playerMatchesFilter);
+  const parties = sortedParties(dashboard);
   el.leaderboardBody.replaceChildren();
-  el.leaderboardEmpty.hidden = players.length > 0;
+  el.leaderboardEmpty.hidden = parties.length > 0;
 
-  for (const player of players) {
+  parties.forEach((party, index) => {
     const row = document.createElement('tr');
     row.append(
-      cell(String(player.rank).padStart(2, '0'), 'host-rank'),
-      playerCell(player),
-      progressCell(player, dashboard.passWordsRequired),
-      cell(String(player.totalTries || '—'), 'host-metric'),
-      cell(formatDuration(player.totalTimeMs), 'host-metric'),
-      statusCell(player),
+      cell(String(index + 1).padStart(2, '0'), 'host-rank'),
+      partyCell(party),
+      cell(String(party.memberCount || party.memberNames.length || 0), 'host-metric'),
+      partyProgressCell(party, dashboard.passWordsRequired),
+      cell(formatRelative(party.completedAt || party.updatedAt), 'host-metric'),
+      partyStatusCell(party),
     );
     el.leaderboardBody.append(row);
-  }
+  });
 }
 
-function playerCell(player) {
-  const cell = document.createElement('td');
+function partyCell(party) {
+  const tableCell = document.createElement('td');
   const wrap = document.createElement('div');
   wrap.className = 'host-player';
   const name = document.createElement('strong');
-  name.textContent = player.name;
-  name.title = player.name;
+  name.textContent = party.name;
+  name.title = party.name;
   const meta = document.createElement('span');
-  meta.textContent = `${player.id} · ${formatRelative(player.lastSeen)}`;
+  meta.textContent = `${party.code} · ${party.memberNames.join(', ') || 'No members'}`;
   wrap.append(name, meta);
-  cell.append(wrap);
-  return cell;
+  tableCell.append(wrap);
+  return tableCell;
 }
 
-function progressCell(player, passWordsRequired) {
-  const cell = document.createElement('td');
+function partyProgressCell(party, requiredWords) {
+  const tableCell = document.createElement('td');
   const wrap = document.createElement('div');
   wrap.className = 'host-progress';
+  const required = Math.max(1, Number(requiredWords) || 5);
+  const collected = Math.min(party.collectedEntries.length, required);
+  const percent = Math.round((collected / required) * 100);
   const track = document.createElement('div');
   track.className = 'host-progress__track';
   track.setAttribute('role', 'progressbar');
   track.setAttribute('aria-valuemin', '0');
-  track.setAttribute('aria-valuemax', '100');
-  track.setAttribute('aria-valuenow', String(player.progress));
-  track.setAttribute('aria-label', `${player.name} pass progress`);
+  track.setAttribute('aria-valuemax', String(required));
+  track.setAttribute('aria-valuenow', String(collected));
+  track.setAttribute('aria-label', `${party.name} party pass progress`);
   const fill = document.createElement('div');
   fill.className = 'host-progress__fill';
-  fill.style.width = `${player.progress}%`;
+  fill.style.width = `${percent}%`;
   track.append(fill);
-  const required = Math.max(1, Number(passWordsRequired) || 5);
-  const collected = Math.min(Number(player.passWords) || 0, required);
   const label = document.createElement('span');
   label.className = 'host-progress__label';
-  label.textContent = `${collected} / ${required} WORDS · ${player.progress}%`;
+  label.textContent = `${collected} / ${required} WORDS · ${percent}%`;
   wrap.append(track, label);
 
-  const codes = Object.entries(player.codes ?? {})
-    .map(([booth, code]) => `${booth}-${code}`)
-    .join(' · ');
+  const words = partyWords(party);
 
-  if (codes) {
+  if (words.length) {
     const codeLine = document.createElement('span');
     codeLine.className = 'host-progress__codes';
-    codeLine.textContent = codes;
-    codeLine.title = codes;
+    codeLine.textContent = words.join(' · ');
+    codeLine.title = words.join(' · ');
     wrap.append(codeLine);
   }
 
-  cell.append(wrap);
-  return cell;
+  tableCell.append(wrap);
+  return tableCell;
 }
 
-function statusCell(player) {
-  const cell = document.createElement('td');
+function partyStatusCell(party) {
+  const tableCell = document.createElement('td');
   const badge = document.createElement('span');
-  badge.className = `host-badge${player.hasPass ? ' host-badge--pass' : ''}`;
-  badge.textContent = player.hasPass ? 'PASS READY' : 'IN PROGRESS';
-  cell.append(badge);
-  return cell;
+  const complete = party.status === 'complete';
+  badge.className = `host-badge${complete ? ' host-badge--pass' : ''}`;
+  badge.textContent = complete ? 'COMPLETE' : 'LIVE';
+  tableCell.append(badge);
+  return tableCell;
 }
 
 function renderParties(dashboard) {
-  const active = state.filter === 'solo' ? [] : dashboard.lobbies || [];
-  const completed = (dashboard.partyCompletions || []).filter((party) => {
-    if (state.filter === 'solo') {
-      return false;
-    }
-
-    return state.filter !== 'party' || party.members.length > 0;
-  });
+  const active = dashboard.lobbies || [];
+  const completed = dashboard.partyCompletions || [];
   el.partiesList.replaceChildren();
   el.partiesEmpty.hidden = active.length + completed.length > 0;
 
@@ -1040,28 +1055,6 @@ function completedPartyCard(party) {
   return card;
 }
 
-async function openPlayerCertificate(player) {
-  const certificate = player.soloCertificate;
-
-  if (!certificate) {
-    showToast('This player has not completed a solo pass yet.');
-    return;
-  }
-
-  const stages = certificate.stages?.length
-    ? certificate.stages
-    : Object.entries(player.codes || {}).map(([booth, code]) => ({ id: booth, code }));
-  const serial = passSerial(stages, 'solo');
-  await showHostCertificate({
-    mode: 'solo',
-    name: player.fullName || player.name,
-    words: certificate.words,
-    date: certificate.completedAt,
-    serial,
-    stages,
-  });
-}
-
 async function openPartyCertificate(party, member, { showQr = false } = {}) {
   const stages = party.collected.map((entry) => ({
     id: entry.booth,
@@ -1093,15 +1086,11 @@ async function showHostCertificate(data) {
   const label = Number.isNaN(date.getTime())
     ? new Date()
     : date;
-  el.certificateKicker.textContent =
-    data.mode === 'party' ? 'PARTY CERTIFICATE' : 'SOLO CERTIFICATE';
-  el.certificateTitle.textContent =
-    data.mode === 'party' ? 'Party pass certificate' : 'Solo pass certificate';
-  el.certificateCopy.textContent = `${
-    data.mode === 'party' ? 'Party' : 'Solo'
-  } certificate for ${data.name} · ${formatDate(label)}${
-    data.partyCode ? ` · Party ${data.partyCode}` : ''
-  }`;
+  el.certificateKicker.textContent = 'PARTY CERTIFICATE';
+  el.certificateTitle.textContent = 'Party pass certificate';
+  el.certificateCopy.textContent = `Party certificate for ${data.name} · ${formatDate(
+    label,
+  )}${data.partyCode ? ` · Party ${data.partyCode}` : ''}`;
   el.certificateQrWrap.hidden = true;
 
   await drawCertificate(el.certificateCanvas, {
@@ -1174,12 +1163,48 @@ async function generateHostCertificateQr() {
 }
 
 function renderCheckpoints(dashboard) {
+  const partyStats = checkpointPartyStats(dashboard);
   el.checkpointList.replaceChildren();
   el.checkpointEmpty.hidden = dashboard.checkpoints.length > 0;
 
   for (const checkpoint of dashboard.checkpoints) {
-    el.checkpointList.append(checkpointCard(checkpoint));
+    el.checkpointList.append(
+      checkpointCard(
+        checkpoint,
+        partyStats.get(checkpoint.id) || { teams: new Set(), entries: [] },
+      ),
+    );
   }
+}
+
+function checkpointPartyStats(dashboard) {
+  const stats = new Map();
+
+  for (const party of dashboardParties(dashboard)) {
+    for (const entry of party.collectedEntries) {
+      if (!entry?.booth) {
+        continue;
+      }
+
+      let row = stats.get(entry.booth);
+
+      if (!row) {
+        row = { teams: new Set(), entries: [] };
+        stats.set(entry.booth, row);
+      }
+
+      row.teams.add(party.code);
+      row.entries.push({ ...entry, party });
+    }
+  }
+
+  for (const row of stats.values()) {
+    row.entries.sort((left, right) =>
+      String(right.completedAt || '').localeCompare(String(left.completedAt || '')),
+    );
+  }
+
+  return stats;
 }
 
 function checkpointStage(checkpoint) {
@@ -1309,7 +1334,7 @@ function checkpointQrSection(checkpoint) {
   return details;
 }
 
-function checkpointCard(checkpoint) {
+function checkpointCard(checkpoint, partyStats = { teams: new Set(), entries: [] }) {
   const card = document.createElement('article');
   card.className = 'checkpoint-card';
 
@@ -1322,18 +1347,7 @@ function checkpointCard(checkpoint) {
   id.textContent = checkpoint.id;
   const game = document.createElement('span');
   game.className = 'checkpoint-card__game';
-  game.textContent =
-    checkpoint.game === 'zip'
-      ? 'WORD ZIP'
-      : checkpoint.game === 'sudoku'
-        ? 'SUDOKU 9×9'
-        : checkpoint.game === 'clownfish'
-          ? 'CLOWNFISH RUN'
-          : checkpoint.game === 'lingo'
-            ? 'LINGO RUN'
-            : checkpoint.game === 'crossword'
-              ? 'CROSSWORD'
-              : 'WORDLE';
+  game.textContent = checkpointGameLabel(checkpoint.game);
   idRow.append(id, game);
   const title = document.createElement('div');
   title.className = 'checkpoint-card__title';
@@ -1341,124 +1355,95 @@ function checkpointCard(checkpoint) {
   heading.append(idRow, title);
   const word = document.createElement('span');
   word.className = 'checkpoint-card__word';
-  word.textContent = checkpoint.word
-    ? `${checkpoint.game === 'zip' ? 'ZIP WORD' : 'WORD'} ${checkpoint.word}`
-    : checkpoint.game === 'zip'
-      ? `RANDOM · ${checkpoint.letters} LETTERS`
-      : checkpoint.game === 'sudoku'
-        ? 'RANDOM · 9×9 · EASY'
-        : checkpoint.game === 'clownfish'
-          ? 'RANDOM · 5 POINTS TO WIN'
-          : checkpoint.game === 'lingo'
-            ? 'RANDOM · 10 ROUNDS'
-            : checkpoint.game === 'crossword'
-              ? 'RANDOM · 4–5 CLUES'
-              : 'RANDOM · ENDLESS';
+  word.textContent = checkpointWordLabel(checkpoint);
   top.append(heading, word);
 
   const stats = document.createElement('div');
   stats.className = 'checkpoint-card__stats';
+  const latest = partyStats.entries[0];
   stats.append(
-    stat('CLEARS', checkpoint.clears),
-    stat('PLAYERS', checkpoint.players),
-    stat('ATTEMPTS', checkpoint.attempts),
+    stat('PASS WORDS', partyStats.entries.length),
+    stat('PARTIES', partyStats.teams.size),
+    stat('LAST CLEAR', latest ? formatRelative(latest.completedAt) : '—'),
   );
 
-  const leaderboardSection = document.createElement('section');
-  leaderboardSection.className = 'checkpoint-card__section';
-  const leaderboardLabel = document.createElement('span');
-  leaderboardLabel.className = 'checkpoint-card__label';
-  leaderboardLabel.textContent = 'Leaderboard';
-  leaderboardSection.append(leaderboardLabel);
+  const clearSection = document.createElement('section');
+  clearSection.className = 'checkpoint-card__section';
+  const clearLabel = document.createElement('span');
+  clearLabel.className = 'checkpoint-card__label';
+  clearLabel.textContent = 'Team clears';
+  clearSection.append(clearLabel);
 
-  if (checkpoint.leaderboard.length) {
-    const list = document.createElement('div');
-    list.className = 'checkpoint-list';
-
-    checkpoint.leaderboard.slice(0, 5).forEach((entry, index) => {
-      const row = document.createElement('div');
-      row.className = 'checkpoint-list__row';
-      const player = document.createElement('div');
-      player.className = 'checkpoint-list__player';
-      const rank = document.createElement('span');
-      rank.className = 'checkpoint-list__rank';
-      rank.textContent = String(index + 1).padStart(2, '0');
-      const name = document.createElement('span');
-      name.className = 'checkpoint-list__name';
-      name.textContent = entry.name;
-      player.append(rank, name);
-      const metric = document.createElement('span');
-      metric.className = 'checkpoint-list__metric';
-      metric.textContent =
-        checkpoint.game === 'sudoku'
-          ? `${Math.max(0, entry.tries - 1)} ${
-              entry.tries === 2 ? 'MISTAKE' : 'MISTAKES'
-            } · ${formatDuration(entry.durationMs)}`
-          : checkpoint.game === 'clownfish'
-            ? `${entry.tries} ${entry.tries === 1 ? 'QUESTION' : 'QUESTIONS'} · ${formatDuration(
-                entry.durationMs,
-              )}`
-            : checkpoint.game === 'lingo'
-              ? `10 CORRECT · ${formatDuration(entry.durationMs)}`
-              : checkpoint.game === 'crossword'
-                ? `${Math.max(0, entry.tries - 1)} ${
-                    entry.tries === 2 ? 'MISTAKE' : 'MISTAKES'
-                  } · ${formatDuration(entry.durationMs)}`
-                : `${entry.tries} ${entry.tries === 1 ? 'TRY' : 'TRIES'} · ${formatDuration(
-                  entry.durationMs,
-                )}`;
-      row.append(player, metric);
-      list.append(row);
-    });
-
-    leaderboardSection.append(list);
-  } else {
-    leaderboardSection.append(emptyLine('No clears yet.'));
-  }
-
-  const answersSection = document.createElement('section');
-  answersSection.className = 'checkpoint-card__section';
-  const answersLabel = document.createElement('span');
-  answersLabel.className = 'checkpoint-card__label';
-  answersLabel.textContent =
-    checkpoint.game === 'sudoku' ||
-    checkpoint.game === 'clownfish' ||
-    checkpoint.game === 'lingo' ||
-    checkpoint.game === 'crossword'
-      ? 'Latest clears'
-      : 'Latest answers';
-  answersSection.append(answersLabel);
-
-  if (checkpoint.recentAnswers.length) {
-    for (const answer of checkpoint.recentAnswers.slice(0, 5)) {
+  if (partyStats.entries.length) {
+    for (const entry of partyStats.entries.slice(0, 5)) {
       const row = document.createElement('div');
       row.className = 'checkpoint-answer';
       const who = document.createElement('span');
       who.className = 'checkpoint-answer__who';
       const strong = document.createElement('strong');
-      strong.textContent = answer.playerName;
-      who.append(strong, document.createTextNode(` · ${formatRelative(answer.at)}`));
-      row.append(who, answerDisplay(answer));
-      answersSection.append(row);
+      strong.textContent = entry.party.name;
+      who.append(
+        strong,
+        document.createTextNode(
+          ` · ${entry.completedByName || 'Hunter'} · ${formatRelative(entry.completedAt)}`,
+        ),
+      );
+      const badge = document.createElement('span');
+      badge.className = 'host-badge host-badge--pass';
+      badge.textContent = entry.code || 'WORD';
+      row.append(who, badge);
+      clearSection.append(row);
     }
   } else {
-    answersSection.append(
-      emptyLine(
-        checkpoint.game === 'sudoku'
-          ? 'No grid clears yet.'
-          : checkpoint.game === 'clownfish'
-            ? 'No run clears yet.'
-            : checkpoint.game === 'lingo'
-              ? 'No perfect runs yet.'
-              : checkpoint.game === 'crossword'
-                ? 'No crossword clears yet.'
-                : 'No answers yet.',
-      ),
-    );
+    clearSection.append(emptyLine('No team clears yet.'));
   }
 
-  card.append(top, stats, checkpointQrSection(checkpoint), leaderboardSection, answersSection);
+  card.append(top, stats);
+
+  if (checkpoint.game === 'sudoku') {
+    const warning = document.createElement('p');
+    warning.className = 'host-empty';
+    warning.textContent =
+      'Legacy solo-only booth — party play cannot use this checkpoint. Replace it before the event.';
+    card.append(warning);
+  }
+
+  card.append(checkpointQrSection(checkpoint), clearSection);
   return card;
+}
+
+function checkpointGameLabel(game) {
+  return game === 'zip'
+    ? 'WORD ZIP'
+    : game === 'sudoku'
+      ? 'SUDOKU 9×9'
+      : game === 'clownfish'
+        ? 'CLOWNFISH RUN'
+        : game === 'lingo'
+          ? 'LINGO RUN'
+          : game === 'crossword'
+            ? 'CROSSWORD'
+            : 'WORDLE';
+}
+
+function checkpointWordLabel(checkpoint) {
+  if (checkpoint.word) {
+    return `${checkpoint.game === 'zip' ? 'ZIP WORD' : 'WORD'} ${checkpoint.word}`;
+  }
+
+  if (checkpoint.game === 'zip') {
+    return `RANDOM · ${checkpoint.letters} LETTERS`;
+  }
+
+  return checkpoint.game === 'sudoku'
+    ? 'RANDOM · 9×9 · EASY'
+    : checkpoint.game === 'clownfish'
+      ? 'RANDOM · 5 POINTS TO WIN'
+      : checkpoint.game === 'lingo'
+        ? 'RANDOM · 10 ROUNDS'
+        : checkpoint.game === 'crossword'
+          ? 'RANDOM · 4–5 CLUES'
+          : 'RANDOM · ENDLESS';
 }
 
 function stat(label, value) {
@@ -1471,121 +1456,70 @@ function stat(label, value) {
 }
 
 function renderActivity(dashboard) {
-  const activity = dashboard.activity;
+  const activity = dashboardParties(dashboard)
+    .flatMap((party) =>
+      party.collectedEntries.map((entry) => ({ ...entry, party })),
+    )
+    .filter((entry) => entry.booth)
+    .sort((left, right) =>
+      String(right.completedAt || '').localeCompare(String(left.completedAt || '')),
+    )
+    .slice(0, 80);
+
   el.activityBody.replaceChildren();
   el.activityEmpty.hidden = activity.length > 0;
 
-  for (const answer of activity) {
+  for (const entry of activity) {
     const row = document.createElement('tr');
     row.append(
-      cell(formatClock(answer.at), 'host-metric'),
-      cell(answer.playerName, ''),
-      checkpointCell(answer),
-      answerCell(answer),
-      resultCell(answer),
+      cell(entry.completedAt ? formatClock(entry.completedAt) : '—', 'host-metric'),
+      cell(entry.completedByName || 'Hunter', ''),
+      activityPartyCell(entry.party),
+      activityCheckpointCell(entry),
+      activityWordCell(entry),
     );
     el.activityBody.append(row);
   }
 }
 
-function checkpointCell(answer) {
-  const cell = document.createElement('td');
+function activityPartyCell(party) {
+  const tableCell = document.createElement('td');
   const wrap = document.createElement('div');
   wrap.className = 'host-player';
   const name = document.createElement('strong');
-  name.textContent = answer.booth;
+  name.textContent = party.name;
+  const meta = document.createElement('span');
+  meta.textContent = `${party.code} · ${party.status === 'complete' ? 'DONE' : 'LIVE'}`;
+  wrap.append(name, meta);
+  tableCell.append(wrap);
+  return tableCell;
+}
+
+function activityCheckpointCell(entry) {
+  const tableCell = document.createElement('td');
+  const wrap = document.createElement('div');
+  wrap.className = 'host-player';
+  const booth = document.createElement('strong');
+  booth.textContent = entry.booth;
   const title = document.createElement('span');
-  title.textContent = answer.title;
-  wrap.append(name, title);
-  cell.append(wrap);
-  return cell;
+  title.textContent = entry.title || '';
+  wrap.append(booth, title);
+  tableCell.append(wrap);
+  return tableCell;
 }
 
-function answerCell(answer) {
-  const cell = document.createElement('td');
-  cell.append(answerDisplay(answer));
-  return cell;
-}
-
-function answerDisplay(answer) {
-  if (answer.sudoku) {
-    const badge = document.createElement('span');
-    badge.className = 'host-badge host-badge--pass';
-    badge.textContent = 'GRID COMPLETE';
-    return badge;
-  }
-
-  if (answer.clownfish) {
-    const badge = document.createElement('span');
-    badge.className = 'host-badge host-badge--pass';
-    badge.textContent = 'RUN CLEARED';
-    return badge;
-  }
-
-  if (answer.lingo) {
-    const badge = document.createElement('span');
-    badge.className = 'host-badge host-badge--pass';
-    badge.textContent = 'TEN IN A ROW';
-    return badge;
-  }
-
-  if (answer.crossword) {
-    const badge = document.createElement('span');
-    badge.className = 'host-badge host-badge--pass';
-    badge.textContent = 'CROSSWORD CLEARED';
-    return badge;
-  }
-
-  return answerTiles(answer.word, answer.result);
-}
-
-function resultCell(answer) {
-  const cell = document.createElement('td');
-
-  if (answer.won) {
-    const badge = document.createElement('span');
-    badge.className = 'host-badge host-badge--pass';
-    badge.textContent = 'CLEAR';
-    cell.append(badge);
-  } else {
-    const dash = document.createElement('span');
-    dash.className = 'host-metric';
-    dash.textContent = '—';
-    cell.append(dash);
-  }
-
-  return cell;
-}
-
-function answerTiles(word, result) {
-  const wrap = document.createElement('span');
-  wrap.className = 'answer-tiles';
-  wrap.setAttribute('role', 'img');
-  wrap.setAttribute(
-    'aria-label',
-    `${word}: ${[...word]
-      .map((letter, index) => `${letter} ${result?.[index] || 'absent'}`)
-      .join(', ')}`,
-  );
-
-  [...word].forEach((letter, index) => {
-    const tile = document.createElement('span');
-    tile.className = 'answer-tile';
-    tile.dataset.state = result?.[index] || 'absent';
-    tile.textContent = letter;
-    wrap.append(tile);
-  });
-
-  return wrap;
+function activityWordCell(entry) {
+  const tableCell = document.createElement('td');
+  const badge = document.createElement('span');
+  badge.className = 'host-badge host-badge--pass';
+  badge.textContent = entry.code || 'WORD';
+  tableCell.append(badge);
+  return tableCell;
 }
 
 function selectedGame() {
   const value = el.gameInputs.find((input) => input.checked)?.value;
-  return value === 'zip' ||
-    value === 'sudoku' ||
-    value === 'clownfish' ||
-    value === 'lingo' ||
-    value === 'crossword'
+  return value === 'zip' || value === 'clownfish' || value === 'lingo' || value === 'crossword'
     ? value
     : 'wordle';
 }
@@ -1603,12 +1537,6 @@ function updateGameHint() {
   if (game === 'zip') {
     el.gameHint.textContent =
       'Every run gets a fresh random word. Choose 5–7 checkpoint letters; more letters make a harder 5×5 path. Players get progressive hints.';
-    return;
-  }
-
-  if (game === 'sudoku') {
-    el.gameHint.textContent =
-      'A fresh 9×9 Sudoku every run. Easy fixed difficulty, digits 1–9, and conflicting numbers are marked so players can correct them.';
     return;
   }
 
@@ -1786,7 +1714,7 @@ async function handleQrSubmit(event) {
     setStudioStatus(
       codeWarning
         ? `Booth ${stage.booth} ${wasUpdated ? 'updated' : 'registered'}, but its code matches the booth ID. Change the code before printing.`
-        : `Booth ${stage.booth} ${wasUpdated ? 'updated' : 'registered'}. It now counts toward every hunter’s true-pass progress.`,
+        : `Booth ${stage.booth} ${wasUpdated ? 'updated' : 'registered'}. It is ready for every party to play.`,
       false,
       codeWarning,
     );
@@ -2086,21 +2014,6 @@ function formatDate(value) {
     day: 'numeric',
     year: 'numeric',
   });
-}
-
-function formatDuration(milliseconds) {
-  if (!Number.isFinite(milliseconds) || milliseconds <= 0) {
-    return '—';
-  }
-
-  const seconds = Math.round(milliseconds / 1000);
-  if (seconds < 60) {
-    return `${seconds}s`;
-  }
-
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  return `${minutes}m ${String(rest).padStart(2, '0')}s`;
 }
 
 function formatRelative(value) {

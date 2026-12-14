@@ -539,54 +539,6 @@ body.host-page {
   text-transform: uppercase;
 }
 
-.checkpoint-list {
-  display: grid;
-  gap: 5px;
-}
-
-.checkpoint-list__row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.checkpoint-list__row:last-child {
-  border-bottom: 0;
-}
-
-.checkpoint-list__player {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.checkpoint-list__rank {
-  width: 18px;
-  color: var(--muted-2);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  font-weight: 700;
-}
-
-.checkpoint-list__name {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.checkpoint-list__metric {
-  color: var(--muted);
-  font-family: var(--font-mono);
-  font-size: 8px;
-  white-space: nowrap;
-}
-
 .checkpoint-answer {
   display: flex;
   align-items: center;
@@ -612,46 +564,6 @@ body.host-page {
 .checkpoint-answer__who strong {
   color: var(--fg);
   font-weight: 700;
-}
-
-/* ---------- Answer tiles ---------- */
-
-.answer-tiles {
-  display: inline-flex;
-  gap: 3px;
-}
-
-.answer-tile {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border: 1px solid var(--line-strong);
-  border-radius: 2px;
-  color: var(--fg);
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 1;
-  text-transform: uppercase;
-}
-
-.answer-tile[data-state='correct'] {
-  border-color: var(--correct);
-  background: var(--correct);
-  color: var(--correct-text);
-}
-
-.answer-tile[data-state='present'] {
-  border-color: var(--present);
-  background: var(--present);
-  color: var(--present-text);
-}
-
-.answer-tile[data-state='absent'] {
-  border-color: var(--absent);
-  background: var(--absent);
-  color: var(--absent-text);
 }
 
 /* ---------- Studio ---------- */
@@ -840,12 +752,12 @@ body.host-page {
     min-width: 0;
   }
 
-  .host-table--leaderboard th:nth-child(4),
-  .host-table--leaderboard td:nth-child(4),
+  .host-table--leaderboard th:nth-child(1),
+  .host-table--leaderboard td:nth-child(1),
+  .host-table--leaderboard th:nth-child(3),
+  .host-table--leaderboard td:nth-child(3),
   .host-table--leaderboard th:nth-child(5),
-  .host-table--leaderboard td:nth-child(5),
-  .host-table--leaderboard th:nth-child(6),
-  .host-table--leaderboard td:nth-child(6) {
+  .host-table--leaderboard td:nth-child(5) {
     display: none;
   }
 
@@ -855,20 +767,14 @@ body.host-page {
 
   .host-table--activity th:nth-child(1),
   .host-table--activity td:nth-child(1),
-  .host-table--activity th:nth-child(5),
-  .host-table--activity td:nth-child(5) {
+  .host-table--activity th:nth-child(3),
+  .host-table--activity td:nth-child(3) {
     display: none;
   }
 
   .host-table--activity th,
   .host-table--activity td {
     padding: 9px 7px;
-  }
-
-  .host-table--activity .answer-tile {
-    width: 18px;
-    height: 18px;
-    font-size: 8px;
   }
 
   .host-bar {

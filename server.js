@@ -1217,6 +1217,19 @@ function calculatePlayerRisk(attempts) {
   return { score, flags, recentStarts, recentGuesses, fastWins };
 }
 
+function partyCollectedEntries(lobby) {
+  return (lobby.collected ?? []).map((entry) => ({
+    booth: entry.booth,
+    title: entry.title,
+    code: entry.code,
+    completedBy: entry.completedBy || null,
+    completedByName: entry.completedByName || 'Hunter',
+    completedAt: entry.completedAt || null,
+    tries: entry.tries ?? 1,
+    foundWord: entry.foundWord || null,
+  }));
+}
+
 function buildDashboard() {
   const players = Object.values(store.players);
   const checkpoints = Object.values(store.booths);
@@ -1497,17 +1510,13 @@ function buildDashboard() {
       leaderName:
         lobby.members.find((member) => member.playerId === lobby.leaderId)?.name || 'Leader',
       words: lobby.collected.map((entry) => entry.code),
-      collected: lobby.collected.map((entry) => ({
-        booth: entry.booth,
-        title: entry.title,
-        code: entry.code,
-        completedByName: entry.completedByName || 'Hunter',
-        completedAt: entry.completedAt,
-      })),
+      collected: partyCollectedEntries(lobby),
+      collectedEntries: partyCollectedEntries(lobby),
       members: lobby.members.map((member) => ({
         id: member.playerId,
         name: member.name,
       })),
+      memberNames: lobby.members.map((member) => member.name),
     }))
     .sort((left, right) => String(right.completedAt).localeCompare(String(left.completedAt)));
 
@@ -1520,7 +1529,9 @@ function buildDashboard() {
         lobby.members.find((member) => member.playerId === lobby.leaderId)?.name || 'Leader',
       turnPlayerName: lobbyTurnPlayer(lobby)?.name || null,
       members: lobby.members.length,
+      memberNames: lobby.members.map((member) => member.name),
       collected: lobby.collected.length,
+      collectedEntries: partyCollectedEntries(lobby),
       wordsRequired: PASS_WORD_COUNT,
       stage: lobby.stage
         ? {
